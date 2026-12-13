@@ -8,220 +8,6 @@ CACHE = "/app/cache"
 os.makedirs(CACHE, exist_ok=True)
 _local = threading.local()
 
-def db():
-    if not hasattr(_local, "c"):
-        _local.c = sqlite3.connect(DB, check_same_thread=False)
-        _local.c.row_factory = sqlite3.Row
-        _local.c.execute("PRAGMA journal_mode=WAL")
-        _local.c.executescript("""
-        CREATE TABLE IF NOT EXISTS tracks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            source TEXT, source_id TEXT UNIQUE, title TEXT, artist TEXT,
-            genre TEXT, duration REAL, url TEXT, local_path TEXT,
-            artwork_url TEXT, added_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-        """)
-    return _local.c
-
-db()
-
-def upsert(t):
-    c = db()
-    c.execute("""INSERT INTO tracks (source,source_id,title,artist,genre,duration,url,local_path,artwork_url)
-        VALUES (?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(source_id) DO UPDATE SET
-        title=excluded.title, artist=COALESCE(excluded.artist,tracks.artist),
-        genre=COALESCE(excluded.genre,tracks.genre),
-        duration=COALESCE(excluded.duration,tracks.duration),
-        url=COALESCE(excluded.url,tracks.url),
-        local_path=COALESCE(excluded.local_path,tracks.local_path),
-        artwork_url=COALESCE(excluded.artwork_url,tracks.artwork_url)""",
-        (t.get("source"), str(t.get("source_id")), t.get("title") or "Untitled",
-         t.get("artist"), t.get("genre"), t.get("duration"), t.get("url"),
-         t.get("local_path"), t.get("artwork_url")))
-    c.commit()
-    return c.execute("SELECT id FROM tracks WHERE source_id=?", (str(t.get("source_id")),)).fetchone()["id"]
-
-JOBS = {}
-
-class Job:
-    def __init__(self, kind):
-        self.id = uuid.uuid4().hex[:10]
-        self.kind = kind
-        self.status = "running"
-        self.done = 0
-        self.total = 0
-        self.logs = []
-    def log(self, m): self.logs.append(f"[{time.strftime('%H:%M:%S')}] {m}"); self.logs = self.logs[-150:]
-    def as_dict(self):
-        return {"id": self.id, "kind": self.kind, "status": self.status,
-                "done": self.done, "total": self.total, "logs": self.logs}
-
-def spawn(job, fn, *a, **kw):
-    JOBS[job.id] = job
-    def run():
-        try:
-            fn(*a, job=job, **kw)
-            job.status = "done"
-        except Exception as e:
-            job.status = "error"
-            job.log(f"ERROR: {e}")
-    threading.Thread(target=run, daemon=True).start()
-    return job
-
-def sc_import(url, cookies_text, job):
-    m = re.search(r'soundcloud\.com/([^/]+)', url)
-    if not m: raise RuntimeError("Неверная ссылка")
-    user = m.group(1)
-    
-    headers = {"User-Agent": "Mozilla/5.0"}
-    oauth_token = None
-    
-    # Достаем oauth_token из куки
-    if cookies_text:
-        for line in cookies_text.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 7:
-                if parts[5] == "oauth_token":
-                    oauth_token = parts[6]
-                headers["Cookie"] = headers.get("Cookie", "") + f"{parts[5]}={parts[6]}; "
-                
-    if not oauth_token:
-        raise RuntimeError("Не найден oauth_token в куки!")
-
-    # Получаем client_id
-    job.log("Получаю ключ SoundCloud...")
-    html = requests.get("https://soundcloud.com/", headers=headers, timeout=10).text
-    scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
-    client_id = None
-    for script in reversed(scripts):
-        js = requests.get(script, timeout=10).text
-        cm = re.search(r'client_id:"([a-zA-Z0-9]{32})"', js)
-        if cm: client_id = cm.group(1); break
-    if not client_id: raise RuntimeError("Ошибка получения client_id")
-
-    # Формируем URL API с токеном
-    job.log("Загружаю треки через API...")
-    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200&linked_partitioning=1"
-    headers["Authorization"] = f"OAuth {oauth_token}"
-    
-    all_tracks = []
-    
-    while api_url:
-        r = requests.get(api_url, headers=headers, timeout=15)
-        if r.status_code != 200: 
-            raise RuntimeError(f"Ошибка API ({r.status_code}): {r.text}")
-            
-        data = r.json()
-        all_tracks.extend(data.get("collection", []))
-        
-        # Проверяем пагинацию (следующая страница)
-        api_url = data.get("next_href")
-        job.log(f"Скачано {len(all_tracks)} треков...")
-        time.sleep(0.5)
-
-    job.total = len(all_tracks)
-    job.log(f"Всего найдено {job.total} треков. Сохраняю...")
-
-    for i, item in enumerate(all_tracks):
-        try:
-            track = item.get("track") or item
-            if not track or track.get("kind") != "track":
-                job.done = i + 1
-                continue
-                
-            # Проверяем, что это нормальный трек и у него есть ссылка
-            permalink = track.get("permalink_url")
-            if not permalink or not permalink.startswith("https://soundcloud.com/"):
-                job.done = i + 1
-                continue
-
-            upsert({
-                "source": "soundcloud",
-                "source_id": track.get("id"),
-                "title": track.get("title", "Untitled"),
-                "artist": track.get("user", {}).get("username"),
-                "genre": track.get("genre"),
-                "duration": track.get("duration", 0) / 1000.0,
-                "url": permalink,
-                "artwork_url": track.get("artwork_url"),
-            })
-        except Exception as ex:
-            job.log(f"skip {i}: {ex}")
-        job.done = i + 1
-        
-    job.log("готово")
-
-@app.route("/api/tracks")
-def api_tracks():
-    c = db()
-    q = request.args.get("q", "")
-    sort = request.args.get("sort", "title")
-    asc = request.args.get("asc") == "1"
-    wh, p = [], []
-    if q:
-        wh.append("(title LIKE ? OR artist LIKE ?)")
-        p += [f"%{q}%"] * 2
-    sql = "SELECT * FROM tracks"
-    if wh: sql += " WHERE " + " AND ".join(wh)
-    sql += f" ORDER BY {sort} {'ASC' if asc else 'DESC'}, id DESC"
-    return jsonify([dict(r) for r in c.execute(sql, p).fetchall()])
-
-@app.route("/api/facets")
-def api_facets():
-    c = db()
-    return jsonify({
-        "artists": [dict(r) for r in c.execute("SELECT artist,COUNT(*) n FROM tracks WHERE artist<>'' AND artist IS NOT NULL GROUP BY artist ORDER BY n DESC")],
-        "stats": {"tracks": c.execute("SELECT COUNT(*) n FROM tracks").fetchone()["n"]},
-    })
-
-@app.route("/api/import/sc", methods=["POST"])
-def api_import_sc():
-    b = request.json or {}
-    url = (b.get("url") or "").strip()
-    if not url: abort(400)
-    j = spawn(Job("sc"), sc_import, url, b.get("cookies", ""))
-    return jsonify({"job": j.id})
-
-@app.route("/api/jobs/<jid>")
-def api_job(jid):
-    j = JOBS.get(jid)
-    if not j: abort(404)
-    return jsonify(j.as_dict())
-
-@app.route("/api/stream/<int:tid>")
-def api_stream(tid):
-    c = db()
-    r = c.execute("SELECT * FROM tracks WHERE id=?", (tid,)).fetchone()
-    if not r: abort(404)
-    t = dict(r)
-    if t.get("local_path") and os.path.exists(t["local_path"]):
-        return send_file(t["local_path"], conditional=True)
-    abort(404)
-
-@app.route("/")
-def index():
-    return INDEX_HTML
-
-MANIFEST = {
-    "name": "SCPlayer", "short_name": "SCPlayer", "start_url": "/",
-    "display": "standalone", "background_color": "#0e0e11", "theme_color": "#ff5500",
-    "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}],
-}
-@app.route("/manifest.json")
-def manifest(): return jsonify(MANIFEST)
-
-@app.route("/sw.js")
-def sw(): return Response("self.addEventListener('fetch',()=>{});", mimetype="application/javascript")
-
-@app.route("/icon-192.png")
-def icon192():
-    from PIL import Image, ImageDraw
-    img = Image.new("RGB", (192, 192), (255, 85, 0))
-    ImageDraw.Draw(img).text((60, 80), "SC", fill="white")
-    buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
-    return send_file(buf, mimetype="image/png")
-
 INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -297,11 +83,9 @@ function playFrom(idx){
   $('#np-title').textContent = t.title + (t.artist ? ' — ' + t.artist : '');
   
   if (t.source === 'soundcloud' && t.url) {
-    // Виджет SoundCloud
     const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23ff5500&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
     $('#sc-widget').src = widgetUrl;
   } else {
-    // Если это локальный трек из Telegram
     $('#sc-widget').src = `/api/stream/${t.id}`; 
   }
 }
@@ -337,3 +121,218 @@ loadTracks();
 </script>
 </body>
 </html>
+"""
+
+MANIFEST = {
+    "name": "SCPlayer", "short_name": "SCPlayer", "start_url": "/",
+    "display": "standalone", "background_color": "#0e0e11", "theme_color": "#ff5500",
+    "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}],
+}
+
+def db():
+    if not hasattr(_local, "c"):
+        _local.c = sqlite3.connect(DB, check_same_thread=False)
+        _local.c.row_factory = sqlite3.Row
+        _local.c.execute("PRAGMA journal_mode=WAL")
+        _local.c.executescript("""
+        CREATE TABLE IF NOT EXISTS tracks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT, source_id TEXT UNIQUE, title TEXT, artist TEXT,
+            genre TEXT, duration REAL, url TEXT, local_path TEXT,
+            artwork_url TEXT, added_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+    return _local.c
+
+db()
+
+def upsert(t):
+    c = db()
+    c.execute("""INSERT INTO tracks (source,source_id,title,artist,genre,duration,url,local_path,artwork_url)
+        VALUES (?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(source_id) DO UPDATE SET
+        title=excluded.title, artist=COALESCE(excluded.artist,tracks.artist),
+        genre=COALESCE(excluded.genre,tracks.genre),
+        duration=COALESCE(excluded.duration,tracks.duration),
+        url=COALESCE(excluded.url,tracks.url),
+        local_path=COALESCE(excluded.local_path,tracks.local_path),
+        artwork_url=COALESCE(excluded.artwork_url,tracks.artwork_url)""",
+        (t.get("source"), str(t.get("source_id")), t.get("title") or "Untitled",
+         t.get("artist"), t.get("genre"), t.get("duration"), t.get("url"),
+         t.get("local_path"), t.get("artwork_url")))
+    c.commit()
+    return c.execute("SELECT id FROM tracks WHERE source_id=?", (str(t.get("source_id")),)).fetchone()["id"]
+
+JOBS = {}
+
+class Job:
+    def __init__(self, kind):
+        self.id = uuid.uuid4().hex[:10]
+        self.kind = kind
+        self.status = "running"
+        self.done = 0
+        self.total = 0
+        self.logs = []
+    def log(self, m): self.logs.append(f"[{time.strftime('%H:%M:%S')}] {m}"); self.logs = self.logs[-150:]
+    def as_dict(self):
+        return {"id": self.id, "kind": self.kind, "status": self.status,
+                "done": self.done, "total": self.total, "logs": self.logs}
+
+def spawn(job, fn, *a, **kw):
+    JOBS[job.id] = job
+    def run():
+        try:
+            fn(*a, job=job, **kw)
+            job.status = "done"
+        except Exception as e:
+            job.status = "error"
+            job.log(f"ERROR: {e}")
+    threading.Thread(target=run, daemon=True).start()
+    return job
+
+def sc_import(url, cookies_text, job):
+    m = re.search(r'soundcloud\.com/([^/]+)', url)
+    if not m: raise RuntimeError("Неверная ссылка")
+    user = m.group(1)
+    
+    headers = {"User-Agent": "Mozilla/5.0"}
+    oauth_token = None
+    
+    if cookies_text:
+        for line in cookies_text.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 7:
+                if parts[5] == "oauth_token":
+                    oauth_token = parts[6]
+                headers["Cookie"] = headers.get("Cookie", "") + f"{parts[5]}={parts[6]}; "
+                
+    if not oauth_token:
+        raise RuntimeError("Не найден oauth_token в куки!")
+
+    job.log("Получаю ключ SoundCloud...")
+    html = requests.get("https://soundcloud.com/", headers=headers, timeout=10).text
+    scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
+    client_id = None
+    for script in reversed(scripts):
+        js = requests.get(script, timeout=10).text
+        cm = re.search(r'client_id:"([a-zA-Z0-9]{32})"', js)
+        if cm: client_id = cm.group(1); break
+    if not client_id: raise RuntimeError("Ошибка получения client_id")
+
+    job.log("Загружаю треки через API...")
+    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200&linked_partitioning=1"
+    headers["Authorization"] = f"OAuth {oauth_token}"
+    
+    all_tracks = []
+    
+    while api_url:
+        r = requests.get(api_url, headers=headers, timeout=15)
+        if r.status_code != 200: 
+            raise RuntimeError(f"Ошибка API ({r.status_code}): {r.text}")
+            
+        data = r.json()
+        all_tracks.extend(data.get("collection", []))
+        
+        api_url = data.get("next_href")
+        job.log(f"Скачано {len(all_tracks)} треков...")
+        time.sleep(0.5)
+
+    job.total = len(all_tracks)
+    job.log(f"Всего найдено {job.total} треков. Сохраняю...")
+
+    for i, item in enumerate(all_tracks):
+        try:
+            track = item.get("track") or item
+            if not track or track.get("kind") != "track":
+                job.done = i + 1
+                continue
+                
+            permalink = track.get("permalink_url")
+            if not permalink or not permalink.startswith("https://soundcloud.com/"):
+                job.done = i + 1
+                continue
+
+            upsert({
+                "source": "soundcloud",
+                "source_id": track.get("id"),
+                "title": track.get("title", "Untitled"),
+                "artist": track.get("user", {}).get("username"),
+                "genre": track.get("genre"),
+                "duration": track.get("duration", 0) / 1000.0,
+                "url": permalink,
+                "artwork_url": track.get("artwork_url"),
+            })
+        except Exception as ex:
+            job.log(f"skip {i}: {ex}")
+        job.done = i + 1
+        
+    job.log("готово")
+
+@app.route("/api/tracks")
+def api_tracks():
+    c = db()
+    q = request.args.get("q", "")
+    sort = request.args.get("sort", "title")
+    asc = request.args.get("asc") == "1"
+    wh, p = [], []
+    if q:
+        wh.append("(title LIKE ? OR artist LIKE ?)")
+        p += [f"%{q}%"] * 2
+    sql = "SELECT * FROM tracks"
+    if wh: sql += " WHERE " + " AND ".join(wh)
+    sql += f" ORDER BY {sort} {'ASC' if asc else 'DESC'}, id DESC"
+    return jsonify([dict(r) for r in c.execute(sql, p).fetchall()])
+
+@app.route("/api/facets")
+def api_facets():
+    c = db()
+    return jsonify({
+        "artists": [dict(r) for r in c.execute("SELECT artist,COUNT(*) n FROM tracks WHERE artist<>'' AND artist IS NOT NULL GROUP BY artist ORDER BY n DESC")],
+        "stats": {"tracks": c.execute("SELECT COUNT(*) n FROM tracks").fetchone()["n"]},
+    })
+
+@app.route("/api/import/sc", methods=["POST"])
+def api_import_sc():
+    b = request.json or {}
+    url = (b.get("url") or "").strip()
+    if not url: abort(400)
+    j = spawn(Job("sc"), sc_import, url, b.get("cookies", ""))
+    return jsonify({"job": j.id})
+
+@app.route("/api/jobs/<jid>")
+def api_job(jid):
+    j = JOBS.get(jid)
+    if not j: abort(404)
+    return jsonify(j.as_dict())
+
+@app.route("/api/stream/<int:tid>")
+def api_stream(tid):
+    c = db()
+    r = c.execute("SELECT * FROM tracks WHERE id=?", (tid,)).fetchone()
+    if not r: abort(404)
+    t = dict(r)
+    if t.get("local_path") and os.path.exists(t["local_path"]):
+        return send_file(t["local_path"], conditional=True)
+    abort(404)
+
+@app.route("/")
+def index():
+    return INDEX_HTML
+
+@app.route("/manifest.json")
+def manifest(): return jsonify(MANIFEST)
+
+@app.route("/sw.js")
+def sw(): return Response("self.addEventListener('fetch',()=>{});", mimetype="application/javascript")
+
+@app.route("/icon-192.png")
+def icon192():
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (192, 192), (255, 85, 0))
+    ImageDraw.Draw(img).text((60, 80), "SC", fill="white")
+    buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
+    return send_file(buf, mimetype="image/png")
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, threaded=True)
