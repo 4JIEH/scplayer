@@ -77,17 +77,8 @@ def sc_import(url, cookies_text, job):
             
     if cookies_text:
         cookie_path = "/tmp/sc_cookies.txt"
-        # Жесткая очистка куки, чтобы yt-dlp не давился
-        cookies_text = cookies_text.replace('\n', ' ').replace('\r', '')
         with open(cookie_path, "w") as f:
-            f.write("# Netscape HTTP Cookie File\n")
-            for pair in cookies_text.split(";"):
-                if "=" not in pair: continue
-                k, v = pair.strip().split("=", 1)
-                # Очищаем от кавычек и лишнего
-                k = k.strip().replace('"', '')
-                v = v.strip().replace('"', '')
-                f.write(f".soundcloud.com\tTRUE\t/\tTRUE\t0\t{k}\t{v}\n")
+            f.write(cookies_text)
         opts["cookiefile"] = cookie_path
 
     job.log(f"Запускаю извлечение: {url}")
@@ -95,7 +86,7 @@ def sc_import(url, cookies_text, job):
         info = y.extract_info(url, download=False)
         
     if not info:
-        raise RuntimeError("Не удалось извлечь (проверь url / cookies)")
+        raise RuntimeError("Не удалось извлечь. Проверь cookies.")
         
     entries = [e for e in (info.get("entries") or [info]) if e]
     job.total = len(entries)
@@ -148,6 +139,45 @@ def resolve(t):
         STREAM_CACHE[t["id"]] = (direct, time.time() + 3600)
     return ("url", direct)
 
+def tg_import(token, chat_id, job):
+    base = f"https://api.telegram.org/bot{token}"
+    offset = 0
+    added = 0
+    while True:
+        r = requests.get(f"{base}/getUpdates", params={"offset": offset, "timeout": 5}, timeout=15).json()
+        if not r.get("ok"): raise RuntimeError(r)
+        ups = r.get("result", [])
+        if not ups: break
+        job.total = len(ups)
+        for u in ups:
+            offset = u["update_id"] + 1
+            msg = u.get("message") or u.get("channel_post") or {}
+            if str(msg.get("chat", {}).get("id")) != str(chat_id): 
+                job.done += 1; continue
+            audio = msg.get("audio") or msg.get("voice") or msg.get("document")
+            if not audio: job.done += 1; continue
+            if msg.get("document") and not (msg["document"].get("mime_type", "").startswith("audio/")):
+                job.done += 1; continue
+            fid = audio["file_id"]
+            f = requests.get(f"{base}/getFile", params={"file_id": fid}).json()
+            if not f.get("ok"): job.done += 1; continue
+            path = f["result"]["file_path"]
+            data = requests.get(f"https://api.telegram.org/file/bot{token}/{path}").content
+            ext = os.path.splitext(path)[1] or ".mp3"
+            dest = os.path.join(CACHE, f"tg_{hashlib.md5(fid.encode()).hexdigest()[:12]}{ext}")
+            open(dest, "wb").write(data)
+            upsert({
+                "source": "telegram",
+                "source_id": fid,
+                "title": audio.get("title") or audio.get("file_name") or "Untitled",
+                "artist": audio.get("performer"),
+                "duration": audio.get("duration"),
+                "local_path": dest,
+            })
+            added += 1
+            job.done += 1
+    job.log(f"добавлено {added}")
+
 @app.route("/api/tracks")
 def api_tracks():
     c = db()
@@ -184,6 +214,14 @@ def api_import_sc():
     url = (b.get("url") or "").strip()
     if not url: abort(400)
     j = spawn(Job("sc"), sc_import, url, b.get("cookies", ""))
+    return jsonify({"job": j.id})
+
+@app.route("/api/import/tg", methods=["POST"])
+def api_import_tg():
+    b = request.json or {}
+    token, chat = b.get("token", "").strip(), b.get("chat_id", "").strip()
+    if not token or not chat: abort(400)
+    j = spawn(Job("tg"), tg_import, token, chat)
     return jsonify({"job": j.id})
 
 @app.route("/api/jobs/<jid>")
@@ -336,6 +374,7 @@ body{background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,"Segoe UI"
 </div>
 <div id="bottom">
   <button id="btn-sc">+ SoundCloud</button>
+  <button id="btn-tg">+ Telegram</button>
 </div>
 <audio id="audio" preload="metadata"></audio>
 
@@ -430,9 +469,9 @@ $('#btn-sc').onclick=()=>{
     <h3>Импорт SoundCloud</h3>
     <label>Ссылка на лайки</label>
     <input id="sc-url" placeholder="https://soundcloud.com/твой_ник/likes">
-    <label>Cookies (обязательно)</label>
-    <textarea id="sc-ck" placeholder="Вставь всю строку Cookie: ..."></textarea>
-    <div class="hint">Вставь ссылку на лайки и куки из браузера.</div>
+    <label>Cookies (из расширения "Get cookies.txt")</label>
+    <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..."></textarea>
+    <div class="hint">Поставь в Chrome расширение <b>Get cookies.txt LOCALLY</b>. Зайди на SoundCloud, нажми на расширение и выбери <b>Export</b>. Открой скачанный файл блокнотом, скопируй ВЕСЬ текст и вставь сюда.</div>
     <div class="log" id="sc-log"></div>
     <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startScImport()">Импорт</button></div>
   `);
@@ -444,6 +483,29 @@ window.startScImport = async () => {
   try {
     const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
     poll(job,$('#sc-log'));
+  } catch(e) { alert('Ошибка: ' + e.message); }
+};
+
+$('#btn-tg').onclick=()=>{
+  openModal(`
+    <h3>Импорт Telegram</h3>
+    <div class="hint" style="margin-bottom:10px">Создай бота: @BotFather в Telegram → /newbot → получишь токен. Потом напиши боту любое сообщение, чтобы он видел чат.</div>
+    <label>Токен бота</label>
+    <input id="tg-token" placeholder="123456:ABC-DEF...">
+    <label>ID чата</label>
+    <input id="tg-chat" placeholder="-100123456789 или твой user_id">
+    <div class="hint">Свой ID узнаешь у @userinfobot. Для канала/группы: добавь бота админом и вставь -100...</div>
+    <div class="log" id="tg-log"></div>
+    <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startTgImport()">Импорт</button></div>
+  `);
+};
+
+window.startTgImport = async () => {
+  const token=$('#tg-token').value.trim(),chat=$('#tg-chat').value.trim();
+  if(!token||!chat)return alert('Нужен токен и ID');
+  try {
+    const {job}=await api('/api/import/tg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,chat_id:chat})});
+    poll(job,$('#tg-log'));
   } catch(e) { alert('Ошибка: ' + e.message); }
 };
 
