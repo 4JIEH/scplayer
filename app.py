@@ -72,7 +72,6 @@ def spawn(job, fn, *a, **kw):
     return job
 
 def sc_import(url, cookies_text, job):
-    # Достаем ник из ссылки
     m = re.search(r'soundcloud\.com/([^/]+)', url)
     if not m:
         raise RuntimeError("Неверная ссылка. Нужно: https://soundcloud.com/твой_ник/likes")
@@ -80,7 +79,7 @@ def sc_import(url, cookies_text, job):
     
     job.log(f"Ищу профиль: {user}")
     
-    # Получаем публичный client_id напрямую с SoundCloud
+    # 1. Получаем client_id
     client_id = None
     try:
         html = requests.get("https://soundcloud.com/", timeout=10, headers={"User-Agent": "Mozilla/5.0"}).text
@@ -91,17 +90,32 @@ def sc_import(url, cookies_text, job):
             if cm:
                 client_id = cm.group(1)
                 break
-    except Exception as e:
-        job.log(f"Не удалось получить ключ: {e}")
+    except Exception:
+        pass
 
     if not client_id:
         raise RuntimeError("SoundCloud заблокировал получение ключа. Попробуй позже.")
 
-    job.log(f"Ключ получен. Скачиваю лайки через API...")
+    job.log("Ключ получен. Ищу треки...")
     
-    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200"
+    # 2. Формируем заголовки с куки (в формате Cookie: key=value;)
     headers = {"User-Agent": "Mozilla/5.0"}
-    
+    if cookies_text:
+        # Очищаем от мусора, оставляем только пары key=value
+        clean_cookie = ""
+        for line in cookies_text.splitlines():
+            if line.startswith("#") or not line.strip():
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 7:
+                clean_cookie += f"{parts[5]}={parts[6]}; "
+            elif "=" in line: # Если вставили просто строку
+                clean_cookie += f"{line.strip()}; "
+        headers["Cookie"] = clean_cookie
+        job.log("Применил куки для доступа.")
+
+    # 3. Запрос к API
+    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200"
     r = requests.get(api_url, timeout=15, headers=headers)
     
     if r.status_code != 200:
@@ -137,7 +151,7 @@ def sc_import(url, cookies_text, job):
         except Exception as ex:
             job.log(f"skip {i}: {ex}")
         job.done = i + 1
-        time.sleep(0.1) # Быстро, так как это не тяжелый парсинг, а просто JSON
+        time.sleep(0.1)
         
     job.log("готово")
 
@@ -242,7 +256,7 @@ def api_import_sc():
     b = request.json or {}
     url = (b.get("url") or "").strip()
     if not url: abort(400)
-    j = spawn(Job("sc"), sc_import, url, "")
+    j = spawn(Job("sc"), sc_import, url, b.get("cookies", ""))
     return jsonify({"job": j.id})
 
 @app.route("/api/import/tg", methods=["POST"])
@@ -501,9 +515,9 @@ $('#btn-sc').onclick=()=>{
     <h3>Импорт SoundCloud</h3>
     <label>Ссылка на лайки</label>
     <input id="sc-url" placeholder="https://soundcloud.com/твой_ник/likes">
-    <label>Cookies</label>
-    <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..."></textarea>
-    <div class="hint">Вставь ссылку и текст из файла cookies.txt.</div>
+    <label>Cookies (если лайки скрыты)</label>
+    <textarea id="sc-ck" placeholder="Вставь строку целиком"></textarea>
+    <div class="hint">Скопируй текст из файла cookies.txt.</div>
     <div class="log" id="sc-log"></div>
     <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startScImport()">Импорт</button></div>
   `);
