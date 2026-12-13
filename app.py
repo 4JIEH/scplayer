@@ -1,6 +1,6 @@
 import os, re, json, time, uuid, threading, sqlite3, hashlib, io
 from flask import Flask, request, jsonify, send_file, Response, abort
-import yt_dlp
+import requests
 
 app = Flask(__name__)
 DB = os.environ.get("SCPLAYER_DB", "library.db")
@@ -79,57 +79,76 @@ def spawn(job, fn, *a, **kw):
     return job
 
 def sc_import(url, cookies_text, job):
-    opts = {"quiet": True, "no_warnings": True, "skip_download": True,
-            "ignoreerrors": True, "extract_flat": "in_playlist"}
+    # Извлекаем ник из ссылки (поддерживает любые форматы)
+    m = re.search(r'soundcloud\.com/([^/]+)', url)
+    if not m:
+        raise RuntimeError("Неверная ссылка. Пример: https://soundcloud.com/твой_ник/likes")
+    user = m.group(1)
+    
+    job.log(f"Ищу профиль: {user}")
+    
+    client_id = None
+    try:
+        html = requests.get("https://soundcloud.com/", timeout=10, headers={"User-Agent": "Mozilla/5.0"}).text
+        scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
+        for script in reversed(scripts):
+            js = requests.get(script, timeout=10).text
+            cm = re.search(r'client_id:"([a-zA-Z0-9]{32})"', js)
+            if cm:
+                client_id = cm.group(1)
+                break
+    except Exception as e:
+        job.log(f"Не удалось получить ключ: {e}")
+
+    if not client_id:
+        raise RuntimeError("SoundCloud заблокировал ключ. Попробуй позже.")
+
+    job.log(f"Ключ получен. Запрашиваю треки...")
+    
+    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=100"
+    headers = {"User-Agent": "Mozilla/5.0"}
+    
+    # Если есть куки, подкидываем их, чтобы увидеть скрытые лайки
     if cookies_text:
-        cookie_path = "/tmp/sc_cookies.txt"
-        with open(cookie_path, "w") as f:
-            f.write("# Netscape HTTP Cookie File\n")
-            for pair in cookies_text.split(";"):
-                if "=" not in pair: continue
-                k, v = pair.strip().split("=", 1)
-                f.write(f".soundcloud.com\tTRUE\t/\tTRUE\t0\t{k}\t{v}\n")
-        opts["cookiefile"] = cookie_path
+        headers["Cookie"] = cookies_text
+    
+    r = requests.get(api_url, timeout=15, headers=headers)
+    
+    if r.status_code != 200:
+        raise RuntimeError(f"Ошибка API SoundCloud ({r.status_code}). Возможно, профиль скрыт или неверный ник.")
+        
+    data = r.json()
+    entries = data.get("collection", [])
+    
+    if not entries:
+        job.log("Лайков не найдено (или профиль пуст).")
+        return
 
-    job.log(f"extracting {url}")
-    with yt_dlp.YoutubeDL(opts) as y:
-        info = y.extract_info(url, download=False)
-    if not info:
-        raise RuntimeError("не удалось извлечь (проверь url / cookies)")
-    entries = [e for e in (info.get("entries") or [info]) if e]
     job.total = len(entries)
+    job.log(f"Найдено треков: {job.total}")
 
-    pid = None
-    if info.get("_type") == "playlist" and info.get("title"):
-        c = db()
-        c.execute("INSERT OR IGNORE INTO playlists(name) VALUES(?)", (info["title"],))
-        c.commit()
-        pid = c.execute("SELECT id FROM playlists WHERE name=?", (info["title"],)).fetchone()["id"]
-
-    for i, e in enumerate(entries):
+    for i, item in enumerate(entries):
         try:
-            full = e
-            if e.get("_type") == "url" or not e.get("uploader"):
-                o2 = {k: v for k, v in opts.items() if k != "extract_flat"}
-                with yt_dlp.YoutubeDL(o2) as y:
-                    full = y.extract_info(e.get("url") or e.get("webpage_url"), download=False) or e
-            tid = upsert({
+            track = item.get("track") or item
+            if not track or track.get("kind") != "track":
+                job.done = i + 1
+                continue
+
+            upsert({
                 "source": "soundcloud",
-                "source_id": full.get("id") or e.get("id") or e.get("url"),
-                "title": full.get("title") or e.get("title") or "Untitled",
-                "artist": full.get("uploader") or full.get("artist"),
-                "genre": full.get("genre"),
-                "duration": full.get("duration"),
-                "url": full.get("webpage_url") or e.get("url"),
-                "artwork_url": full.get("thumbnail"),
+                "source_id": track.get("id"),
+                "title": track.get("title", "Untitled"),
+                "artist": track.get("user", {}).get("username"),
+                "genre": track.get("genre"),
+                "duration": track.get("duration", 0) / 1000.0,
+                "url": track.get("permalink_url"),
+                "artwork_url": track.get("artwork_url"),
             })
-            if pid:
-                db().execute("INSERT OR IGNORE INTO pt(pid,tid,pos) VALUES(?,?,?)", (pid, tid, i))
-                db().commit()
         except Exception as ex:
             job.log(f"skip {i}: {ex}")
         job.done = i + 1
-        time.sleep(0.2)
+        time.sleep(0.1)
+        
     job.log("готово")
 
 STREAM_CACHE = {}
@@ -140,6 +159,8 @@ def resolve(t):
     if hit and hit[1] > time.time():
         return ("url", hit[0])
     if not t.get("url"): return (None, None)
+    
+    import yt_dlp
     with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True}) as y:
         info = y.extract_info(t["url"], download=False)
     if not info: return (None, None)
@@ -154,7 +175,6 @@ def resolve(t):
     return ("url", direct)
 
 def tg_import(token, chat_id, job):
-    import requests
     base = f"https://api.telegram.org/bot{token}"
     offset = 0
     added = 0
@@ -181,7 +201,7 @@ def tg_import(token, chat_id, job):
             ext = os.path.splitext(path)[1] or ".mp3"
             dest = os.path.join(CACHE, f"tg_{hashlib.md5(fid.encode()).hexdigest()[:12]}{ext}")
             open(dest, "wb").write(data)
-            tid = upsert({
+            upsert({
                 "source": "telegram",
                 "source_id": fid,
                 "title": audio.get("title") or audio.get("file_name") or "Untitled",
@@ -255,11 +275,10 @@ def api_stream(tid):
     if kind == "file":
         return send_file(val, conditional=True)
     if kind == "url":
-        import requests as req
         h = {"User-Agent": "Mozilla/5.0"}
         rng = request.headers.get("Range")
         if rng: h["Range"] = rng
-        up = req.get(val, headers=h, stream=True, timeout=30)
+        up = requests.get(val, headers=h, stream=True, timeout=30)
         def gen():
             for ch in up.iter_content(65536):
                 if ch: yield ch
@@ -397,6 +416,7 @@ body{background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,"Segoe UI"
 <div id="modal">
   <div class="box" id="box"></div>
 </div>
+
 <script>
 const $=s=>document.querySelector(s), audio=$('#audio');
 const state={tracks:[],queue:[],qi:-1,shuffle:true,f:{q:'',artist:'',genre:''},sort:'added_at',asc:false};
@@ -482,11 +502,11 @@ window.closeModal=()=>{$('#modal').classList.remove('on')}
 $('#btn-sc').onclick=()=>{
   openModal(`
     <h3>Импорт SoundCloud</h3>
-    <label>Ссылка (лайки / плейлист / профиль)</label>
-    <input id="sc-url" placeholder="https://soundcloud.com/ник/likes">
-    <label>Cookies из браузера (опционально, для лайков)</label>
-    <textarea id="sc-ck" placeholder="Вставь сюда строку cookies из DevTools → Network → любой запрос → Cookie"></textarea>
-    <div class="hint">Как взять cookies: зайди на soundcloud.com в браузере на компе → F12 → Network → обнови → выбери любой запрос к soundcloud.com → вкладка Headers → поле Cookie → скопируй всю строку. Вставь сюда. Без cookies импортируются только публичные треки.</div>
+    <label>Ссылка на профиль или лайки</label>
+    <input id="sc-url" placeholder="https://soundcloud.com/твой_ник">
+    <label>Cookies (необязательно)</label>
+    <textarea id="sc-ck" placeholder="Оставь пустым, если лайки публичные"></textarea>
+    <div class="hint">Вставь ссылку на свой профиль SoundCloud. Если лайки скрыты, вставь куки из браузера.</div>
     <div class="log" id="sc-log"></div>
     <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startScImport()">Импорт</button></div>
   `);
@@ -537,7 +557,6 @@ async function poll(jid,el){
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 loadFacets();loadTracks();
 </script>
-
 </body>
 </html>
 """
