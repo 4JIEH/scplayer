@@ -1,6 +1,6 @@
-import os, re, json, time, uuid, threading, sqlite3, hashlib, io
-from flask import Flask, request, jsonify, send_file, Response, abort
-import yt_dlp
+import os, re, json, time, uuid, threading, sqlite3, hashlib, io, random
+from flask import Flask, request, jsonify, send_file, Response, abort, stream_with_context
+import requests, yt_dlp
 
 app = Flask(__name__)
 DB = os.environ.get("SCPLAYER_DB", "/app/library.db")
@@ -17,7 +17,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>SCPlayer</title>
 <link rel="manifest" href="/manifest.json">
-<script src="https://w.soundcloud.com/player/api.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 :root{
@@ -71,7 +70,7 @@ body{
 #shuffle-btn{background:#1c1c1e;color:var(--fg);border:none;padding:12px 16px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;}
 #shuffle-btn.active{color:var(--acc);}
 
-#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:320px;-webkit-overflow-scrolling:touch;}
+#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:200px;-webkit-overflow-scrolling:touch;}
 .track-list{display:flex;flex-direction:column;width:100%;}
 .track-header{
   display:grid;grid-template-columns:40px 1fr 120px;gap:16px;
@@ -109,9 +108,6 @@ body{
 .control-btn svg{width:28px;height:28px;fill:currentColor;}
 .control-btn.play-btn svg{width:36px;height:36px;}
 
-#iframe-container{border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.5);height:166px;background:#000;}
-iframe{width:100%;height:100%;border:none;}
-
 #modal{position:fixed;inset:0;background:rgba(0,0,0,0.6);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:200;padding:20px;}
 .modal-content{background:#1c1c1e;border-radius:16px;padding:24px;width:100%;max-width:400px;}
 .modal-content h3{margin-bottom:16px;font-size:20px;font-weight:600;}
@@ -123,6 +119,7 @@ iframe{width:100%;height:100%;border:none;}
 .btn{background:var(--acc);color:#fff;border:none;padding:12px 24px;border-radius:8px;font-size:16px;font-weight:600;cursor:pointer;}
 .btn-ghost{background:none;border:none;color:var(--fg);padding:12px 24px;font-size:16px;font-weight:600;cursor:pointer;}
 .empty{padding:60px;text-align:center;color:var(--dim);font-size:15px;}
+#loading{display:none;position:fixed;top:20%;left:50%;transform:translateX(-50%);background:var(--acc);color:white;padding:8px 16px;border-radius:20px;font-size:14px;font-weight:600;z-index:999;}
 
 @media (max-width: 768px) {
   #sidebar {
@@ -134,17 +131,17 @@ iframe{width:100%;height:100%;border:none;}
   #close-sidebar, #hamburger { display: block; }
   #header { padding: 10px 16px; padding-top: calc(10px + var(--safe-top)); gap: 12px; }
   #shuffle-btn span { display: none; }
-  #content { padding: 16px; padding-bottom: 280px; }
+  #content { padding: 16px; padding-bottom: 160px; }
   .track-header { display: none; }
   .track { grid-template-columns: 30px 1fr; padding: 14px 8px; }
   .track-actions { display: none; }
-  #player { padding: 10px; padding-bottom: calc(10px + var(--safe-bottom)); }
-  #iframe-container { height: 150px; }
-  .controls { gap: 16px; }
+  #player { padding: 16px; padding-bottom: calc(16px + var(--safe-bottom)); }
+  .controls { gap: 32px; }
 }
 </style>
 </head>
 <body>
+<div id="loading">Загрузка...</div>
 <div id="sidebar">
   <div class="sidebar-header">
     <div class="logo">
@@ -158,6 +155,13 @@ iframe{width:100%;height:100%;border:none;}
       <svg viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
       Мои лайки
     </div>
+    
+    <!-- ПЕРЕИМЕНОВАНО В МОЮ ВОЛНУ -->
+    <div class="nav-item" data-view="wave" onclick="loadWave(); closeMobileSidebar()" style="color:var(--acc)">
+      <svg viewBox="0 0 24 24"><path d="M2 12h20v2H2zM2 8h20v2H2zM2 16h20v2H2z"/></svg>
+      Моя волна
+    </div>
+
     <div class="nav-title">Плейлисты</div>
     <div id="playlists"></div>
     <div class="nav-item" onclick="createPlaylist()">
@@ -207,10 +211,7 @@ iframe{width:100%;height:100%;border:none;}
         <svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg>
       </button>
     </div>
-    
-    <div id="iframe-container">
-      <iframe id="sc-widget" src="https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/293&color=%23fa2d48&auto_play=false" allow="autoplay"></iframe>
-    </div>
+    <audio id="audio" preload="none"></audio>
   </div>
 </div>
 
@@ -220,6 +221,7 @@ iframe{width:100%;height:100%;border:none;}
 
 <script>
 const $=s=>document.querySelector(s);
+const audio = $('#audio');
 const state={tracks:[], currentView:'likes', currentPlaylistId:null, qi:-1, shuffle:false, repeat:false, isSearch:false};
 const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await r.text());return r.json()}
@@ -227,28 +229,12 @@ async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await 
 function toggleSidebar() { $('#sidebar').classList.toggle('open'); }
 function closeMobileSidebar() { if(window.innerWidth <= 768) $('#sidebar').classList.remove('open'); }
 
-const iframeContainer = document.getElementById('iframe-container');
-let widget;
-
-// Функция для привязки событий к новому iframe
-function bindEventsToWidget(w) {
-    w.bind(SC.Widget.Events.READY, function() {
-        w.bind(SC.Widget.Events.FINISH, function() {
-            if (state.repeat) playFrom(state.qi);
-            else nextTrack();
-        });
-        w.bind(SC.Widget.Events.PLAY, function() {
-            $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
-        });
-        w.bind(SC.Widget.Events.PAUSE, function() {
-            $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-        });
-    });
-}
-
-// Первичная инициализация
-widget = SC.Widget(document.getElementById('sc-widget'));
-bindEventsToWidget(widget);
+audio.onended = () => { 
+  if (state.repeat) playFrom(state.qi);
+  else nextTrack(); 
+};
+audio.onplay = () => { $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>'; };
+audio.onpause = () => { $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'; };
 
 async function loadPlaylists(){
   const pls = await api('/api/playlists');
@@ -266,6 +252,22 @@ async function loadLikes(){
   $('#list-container').innerHTML='<div class="empty">Загрузка...</div>';
   state.tracks = await api('/api/tracks');
   render();
+}
+
+async function loadWave(){
+  state.currentView = 'wave'; state.isSearch = false;
+  setActiveNav('wave');
+  $('#list-container').innerHTML='<div class="empty">Собираю твою волну...</div>';
+  try {
+    state.tracks = await api('/api/wave');
+    if (state.tracks.length === 0) {
+      $('#list-container').innerHTML='<div class="empty">Недостаточно лайков для волны. Накидай треков!</div>';
+      return;
+    }
+    render();
+  } catch(e) {
+    $('#list-container').innerHTML='<div class="empty">Алгоритм сломался. Попробуй еще раз.</div>';
+  }
 }
 
 async function loadPlaylist(id){
@@ -313,30 +315,24 @@ function playFrom(idx){
   const t = state.tracks[idx];
   render();
   
-  if (t.url && t.url.includes('soundcloud.com')) {
-    const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23fa2d48&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
-    
-    // ГЛАВНЫЙ ФИКС ДЛЯ IOS: физически удаляем старый iframe и вставляем новый
-    const newIframe = document.createElement('iframe');
-    newIframe.id = 'sc-widget';
-    newIframe.src = widgetUrl;
-    newIframe.allow = 'autoplay';
-    newIframe.style.width = '100%';
-    newIframe.style.height = '100%';
-    newIframe.style.border = 'none';
-    
-    iframeContainer.innerHTML = '';
-    iframeContainer.appendChild(newIframe);
-    
-    // Перепривязываем события к новому iframe
-    widget = SC.Widget(newIframe);
-    bindEventsToWidget(widget);
-  }
+  $('#loading').style.display = 'block';
+  audio.src = '/api/stream/' + t.id;
+  audio.load();
+  audio.play().then(() => {
+    $('#loading').style.display = 'none';
+  }).catch(e => {
+    console.error("Play failed:", e);
+    $('#loading').style.display = 'none';
+    nextTrack(); 
+  });
 }
 
 function nextTrack(){ if(state.qi + 1 < state.tracks.length) playFrom(state.qi + 1); }
 function prevTrack(){ if(state.qi - 1 >= 0) playFrom(state.qi - 1); }
-function togglePlay(){ if(widget) widget.toggle(); }
+function togglePlay(){ 
+  if(audio.paused) audio.play(); 
+  else audio.pause(); 
+}
 
 function toggleRepeat(){
   state.repeat = !state.repeat;
@@ -356,6 +352,7 @@ function toggleShuffle(){
     btn.classList.remove('active');
     if(state.currentView === 'likes') loadLikes();
     else if(state.currentView === 'playlist') loadPlaylist(state.currentPlaylistId);
+    else if(state.currentView === 'wave') loadWave();
   }
 }
 
@@ -558,10 +555,81 @@ def sc_search(q, job):
         results.append({"id": tid, "title": e.get("title"), "artist": get_artist_from_data(e), "url": t_url})
     return results
 
+STREAM_CACHE = {}
+def resolve_stream(t):
+    if t["id"] in STREAM_CACHE and STREAM_CACHE[t["id"]][1] > time.time():
+        return STREAM_CACHE[t["id"]][0]
+        
+    opts = {
+        "quiet": True, 
+        "no_warnings": True, 
+        "skip_download": True,
+        "format": "http_mp3/http_aac/bestaudio[protocol^=http]/bestaudio"
+    }
+
+    with yt_dlp.YoutubeDL(opts) as y:
+        try:
+            info = y.extract_info(t["url"], download=False)
+            if not info: return None
+            
+            formats = info.get("formats", [])
+            for f in formats:
+                if f.get("protocol") in ("http", "https") and f.get("url"):
+                    if f.get("ext") in ("mp3", "m4a", "aac", "opus"):
+                        STREAM_CACHE[t["id"]] = (f["url"], time.time() + 3600)
+                        return f["url"]
+            
+            direct = info.get("url")
+            if direct and "m3u8" not in direct:
+                STREAM_CACHE[t["id"]] = (direct, time.time() + 3600)
+                return direct
+                
+        except Exception as e:
+            print(f"Resolve error: {e}")
+            
+    return None
+
 @app.route("/api/tracks")
 def api_tracks():
     c = db()
     return jsonify([dict(r) for r in c.execute("SELECT * FROM tracks ORDER BY added_at DESC, id DESC").fetchall()])
+
+@app.route("/api/wave")
+def api_wave():
+    c = db()
+    artists_rows = c.execute("SELECT artist, COUNT(*) as cnt FROM tracks WHERE artist IS NOT NULL AND artist != 'Неизвестен' GROUP BY artist ORDER BY cnt DESC LIMIT 15").fetchall()
+    if not artists_rows:
+        return jsonify([])
+        
+    artists = [r["artist"] for r in artists_rows]
+    random.shuffle(artists)
+    selected_artists = artists[:3]
+    
+    results = []
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": "in_playlist"}
+    
+    for artist in selected_artists:
+        try:
+            with yt_dlp.YoutubeDL(opts) as y:
+                info = y.extract_info(f"scsearch5:{artist}", download=False)
+                entries = info.get("entries", [])
+                for e in entries:
+                    if not e: continue
+                    t_url = e.get("webpage_url") or e.get("url")
+                    tid = upsert({
+                        "source": "soundcloud",
+                        "source_id": e.get("id") or t_url,
+                        "title": e.get("title", "Untitled"),
+                        "artist": get_artist_from_data(e),
+                        "duration": e.get("duration"),
+                        "url": t_url,
+                    })
+                    results.append({"id": tid, "title": e.get("title"), "artist": get_artist_from_data(e), "url": t_url})
+        except Exception as e:
+            print(f"Wave error for {artist}: {e}")
+            
+    random.shuffle(results)
+    return jsonify(results)
 
 @app.route("/api/playlists")
 def api_playlists():
@@ -611,6 +679,42 @@ def api_import_sc():
 def api_job(jid):
     j = JOBS.get(jid)
     return jsonify(j.as_dict() if j else {})
+
+@app.route("/api/stream/<int:tid>")
+def api_stream(tid):
+    c = db()
+    r = c.execute("SELECT * FROM tracks WHERE id=?", (tid,)).fetchone()
+    if not r: abort(404)
+    t = dict(r)
+    
+    if t.get("local_path") and os.path.exists(t["local_path"]):
+        return send_file(t["local_path"], conditional=True)
+
+    try:
+        direct = resolve_stream(t)
+        if not direct: abort(502, "Cannot extract stream")
+        
+        rng = request.headers.get("Range")
+        h = {"User-Agent": "Mozilla/5.0"}
+        if rng: h["Range"] = rng
+        
+        up = requests.get(direct, headers=h, stream=True, timeout=20)
+        
+        def gen():
+            for ch in up.iter_content(65536):
+                if ch: yield ch
+                
+        ctype = "audio/mpeg" 
+        if ".m4a" in direct: ctype = "audio/mp4"
+        
+        hdr = {"Content-Type": ctype, "Accept-Ranges": "bytes"}
+        for k in ("Content-Length", "Content-Range"):
+            if k in up.headers: hdr[k] = up.headers[k]
+            
+        return Response(stream_with_context(gen()), status=up.status_code, headers=hdr)
+    except Exception as e:
+        print(f"STREAM ERROR: {e}")
+        abort(500, "Stream error")
 
 @app.route("/")
 def index(): return INDEX_HTML
