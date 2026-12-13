@@ -13,44 +13,77 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>SCPlayer</title>
 <link rel="manifest" href="/manifest.json">
 <script src="https://w.soundcloud.com/player/api.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 :root{
-  --bg:#000000; --sidebar:#1c1c1e; --player-bg:rgba(28,28,30,0.85);
+  --bg:#000000; --sidebar:#1c1c1e; --player-bg:rgba(28,28,30,0.95);
   --line:#2c2c2e; --fg:#ffffff; --dim:#8e8e93; --acc:#fa2d48; --hover:#2c2c2e;
 }
 body{
   background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
   height:100dvh;display:flex;overflow:hidden;
 }
-#sidebar{width:260px;background:var(--sidebar);border-right:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0;}
-.logo{padding:24px 20px;font-size:22px;font-weight:700;color:var(--fg);letter-spacing:-0.5px;display:flex;align-items:center;gap:8px;}
+
+/* Sidebar (Desktop) */
+#sidebar{
+  width:260px;background:var(--sidebar);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;flex-shrink:0;transition:transform 0.3s ease;
+  z-index:1000;
+}
+.sidebar-header{
+  padding:24px 20px;display:flex;justify-content:space-between;align-items:center;
+}
+.logo{font-size:22px;font-weight:700;color:var(--fg);letter-spacing:-0.5px;display:flex;align-items:center;gap:8px;}
 .logo svg{fill:var(--acc);width:24px;height:24px;}
+#close-sidebar{display:none;background:none;border:none;color:var(--dim);font-size:24px;cursor:pointer;}
+
 .nav{padding:0 12px;overflow-y:auto;flex:1;}
 .nav-title{font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:var(--dim);margin:24px 12px 8px;font-weight:600;}
-.nav-item{padding:8px 12px;border-radius:8px;cursor:pointer;color:var(--fg);display:flex;align-items:center;gap:10px;margin-bottom:2px;font-weight:500;transition:background 0.2s;}
+.nav-item{
+  padding:8px 12px;border-radius:8px;cursor:pointer;color:var(--fg);
+  display:flex;align-items:center;gap:10px;margin-bottom:2px;font-weight:500;
+}
 .nav-item:hover{background:var(--hover);}
 .nav-item.active{color:var(--acc);}
 .nav-item.active svg{fill:var(--acc);}
 .nav-item svg{fill:var(--dim);width:18px;height:18px;}
 
+/* Main Content */
 #main{flex:1;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);}
-#header{padding:16px 24px;display:flex;align-items:center;gap:16px;background:rgba(0,0,0,0.8);backdrop-filter:blur(20px);z-index:10;border-bottom:1px solid var(--line);}
+#header{
+  padding:16px 24px;display:flex;align-items:center;gap:16px;
+  background:rgba(0,0,0,0.8);backdrop-filter:blur(20px);z-index:10;
+  border-bottom:1px solid var(--line);
+}
+#hamburger{
+  display:none;background:none;border:none;color:var(--fg);cursor:pointer;padding:0;
+}
+#hamburger svg{width:24px;height:24px;fill:currentColor;}
+
 .search-wrapper{flex:1;position:relative;max-width:600px;}
 .search-wrapper svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);fill:var(--dim);width:16px;height:16px;}
-#search{width:100%;padding:10px 12px 10px 36px;background:#1c1c1e;color:var(--fg);border:none;border-radius:8px;font-size:15px;outline:none;transition:0.2s;}
+#search{width:100%;padding:10px 12px 10px 36px;background:#1c1c1e;color:var(--fg);border:none;border-radius:8px;font-size:15px;outline:none;}
 #search:focus{background:#2c2c2e;box-shadow:0 0 0 2px rgba(250,45,72,0.3);}
-#shuffle-btn{background:#1c1c1e;color:var(--fg);border:none;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;transition:0.2s;}
+#shuffle-btn{background:#1c1c1e;color:var(--fg);border:none;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;}
 #shuffle-btn:hover{background:#2c2c2e;}
 #shuffle-btn.active{color:var(--acc);}
 
 #content{flex:1;overflow-y:auto;padding:24px;padding-bottom:300px;}
 .track-list{display:flex;flex-direction:column;width:100%;}
-.track-header{display:grid;grid-template-columns:40px 1fr 120px;gap:16px;padding:0 16px 8px;border-bottom:1px solid var(--line);font-size:12px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:0.5px;}
-.track{display:grid;grid-template-columns:40px 1fr 120px;gap:16px;align-items:center;padding:10px 16px;border-radius:8px;cursor:pointer;transition:background 0.15s;}
+.track-header{
+  display:grid;grid-template-columns:40px 1fr 120px;gap:16px;
+  padding:0 16px 8px;border-bottom:1px solid var(--line);
+  font-size:12px;color:var(--dim);font-weight:600;text-transform:uppercase;
+}
+.track{
+  display:grid;grid-template-columns:40px 1fr 120px;gap:16px;align-items:center;
+  padding:10px 16px;border-radius:8px;cursor:pointer;transition:background 0.15s;
+}
 .track:hover{background:var(--hover);}
 .track.playing .track-title{color:var(--acc);}
 .track.playing .track-idx{color:var(--acc);}
@@ -60,14 +93,21 @@ body{
 .track-artist{color:var(--dim);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;}
 .track-actions{display:flex;justify-content:flex-end;gap:12px;opacity:0;transition:opacity 0.2s;}
 .track:hover .track-actions{opacity:1;}
-.icon-btn{background:none;border:none;color:var(--dim);cursor:pointer;padding:4px;display:flex;align-items:center;justify-content:center;}
+.icon-btn{background:none;border:none;color:var(--dim);cursor:pointer;padding:4px;}
 .icon-btn:hover{color:var(--fg);}
 .icon-btn svg{fill:currentColor;width:20px;height:20px;}
 
-#player{position:fixed;bottom:0;left:0;right:0;z-index:100;background:var(--player-bg);backdrop-filter:blur(30px);border-top:1px solid var(--line);padding:12px 24px;padding-bottom:calc(12px + env(safe-area-inset-bottom));display:flex;justify-content:center;}
+/* Player */
+#player{
+  position:fixed;bottom:0;left:0;right:0;z-index:100;
+  background:var(--player-bg);backdrop-filter:blur(30px);-webkit-backdrop-filter:blur(30px);
+  border-top:1px solid var(--line);padding:12px 24px;
+  padding-bottom:calc(12px + env(safe-area-inset-bottom));
+  display:flex;justify-content:center;
+}
 .player-inner{width:100%;max-width:800px;display:flex;flex-direction:column;gap:10px;}
 .controls{display:flex;justify-content:center;align-items:center;gap:24px;}
-.control-btn{background:none;border:none;color:var(--fg);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:color 0.2s;}
+.control-btn{background:none;border:none;color:var(--fg);cursor:pointer;display:flex;align-items:center;justify-content:center;}
 .control-btn:hover{color:var(--acc);}
 .control-btn svg{width:28px;height:28px;fill:currentColor;}
 .control-btn.play-btn svg{width:36px;height:36px;}
@@ -75,32 +115,61 @@ body{
 #iframe-container{border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.5);height:166px;background:#000;}
 iframe{width:100%;height:100%;border:none;}
 
+/* Modal */
 #modal{position:fixed;inset:0;background:rgba(0,0,0,0.6);backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:200;padding:20px;}
-.modal-content{background:#1c1c1e;border-radius:16px;padding:24px;width:100%;max-width:400px;box-shadow:0 20px 40px rgba(0,0,0,0.4);}
+.modal-content{background:#1c1c1e;border-radius:16px;padding:24px;width:100%;max-width:400px;}
 .modal-content h3{margin-bottom:16px;font-size:20px;font-weight:600;}
 .input-group{margin-bottom:16px;}
-.input-group label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px;font-weight:500;}
+.input-group label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px;}
 .input-group input{width:100%;padding:12px;background:#000;color:var(--fg);border:1px solid var(--line);border-radius:8px;font-size:15px;outline:none;}
 .input-group input:focus{border-color:var(--acc);}
 .modal-actions{display:flex;gap:12px;justify-content:flex-end;margin-top:24px;}
 .btn{background:var(--acc);color:#fff;border:none;padding:10px 20px;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;}
-.btn:hover{background:#e62942;}
 .btn-ghost{background:none;border:none;color:var(--fg);padding:10px 20px;font-size:15px;font-weight:600;cursor:pointer;}
-.btn-ghost:hover{color:var(--dim);}
 .empty{padding:60px;text-align:center;color:var(--dim);font-size:15px;}
-::-webkit-scrollbar{width:8px;}
-::-webkit-scrollbar-track{background:transparent;}
-::-webkit-scrollbar-thumb{background:#3a3a3c;border-radius:4px;}
+
+/* МОБИЛЬНАЯ ВЕРСИЯ */
+@media (max-width: 768px) {
+  #sidebar {
+    position: fixed;
+    top: 0; left: 0; bottom: 0;
+    transform: translateX(-100%);
+    box-shadow: 5px 0 30px rgba(0,0,0,0.8);
+  }
+  #sidebar.open {
+    transform: translateX(0);
+  }
+  #close-sidebar, #hamburger { display: block; }
+  
+  #header { padding: 12px 16px; gap: 12px; }
+  #shuffle-btn span { display: none; } /* Прячем текст, оставляем иконку */
+  #content { padding: 16px; padding-bottom: 280px; }
+  
+  .track-header { display: none; } /* Прячем заголовки колонок */
+  
+  .track {
+    grid-template-columns: 30px 1fr; /* Только индекс и инфа */
+    padding: 12px 8px;
+  }
+  .track-actions { display: none; } /* Прячем кнопку добавления на мобилке */
+  
+  #player { padding: 10px; }
+  #iframe-container { height: 150px; } /* Чуть компактнее для экрана телефона */
+  .controls { gap: 16px; }
+}
 </style>
 </head>
 <body>
 <div id="sidebar">
-  <div class="logo">
-    <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/></svg>
-    SCPlayer
+  <div class="sidebar-header">
+    <div class="logo">
+      <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/></svg>
+      SCPlayer
+    </div>
+    <button id="close-sidebar" onclick="toggleSidebar()">✕</button>
   </div>
   <div class="nav" id="nav">
-    <div class="nav-item active" data-view="likes" onclick="loadLikes()">
+    <div class="nav-item active" data-view="likes" onclick="loadLikes(); closeMobileSidebar()">
       <svg viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
       Мои лайки
     </div>
@@ -120,13 +189,16 @@ iframe{width:100%;height:100%;border:none;}
 
 <div id="main">
   <div id="header">
+    <button id="hamburger" onclick="toggleSidebar()">
+      <svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg>
+    </button>
     <div class="search-wrapper">
       <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-      <input id="search" placeholder="Поиск в SoundCloud..." autocomplete="off">
+      <input id="search" placeholder="Поиск..." autocomplete="off">
     </div>
     <button id="shuffle-btn" onclick="toggleShuffle()">
       <svg viewBox="0 0 24 24" style="width:18px;height:18px;fill:currentColor"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
-      Рандом
+      <span>Рандом</span>
     </button>
   </div>
   <div id="content">
@@ -149,7 +221,6 @@ iframe{width:100%;height:100%;border:none;}
     </div>
     
     <div id="iframe-container">
-      <!-- Инициализируем виджет базовым треком, чтобы API подцепилось -->
       <iframe id="sc-widget" src="https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/293&color=%23fa2d48&auto_play=false" allow="autoplay"></iframe>
     </div>
   </div>
@@ -165,12 +236,13 @@ const state={tracks:[], currentView:'likes', currentPlaylistId:null, qi:-1, shuf
 const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await r.text());return r.json()}
 
+function toggleSidebar() { $('#sidebar').classList.toggle('open'); }
+function closeMobileSidebar() { if(window.innerWidth <= 768) $('#sidebar').classList.remove('open'); }
+
 let widget;
 window.onload = function() {
     widget = SC.Widget(document.getElementById('sc-widget'));
-    widget.bind(SC.Widget.Events.FINISH, function() {
-        nextTrack();
-    });
+    widget.bind(SC.Widget.Events.FINISH, function() { nextTrack(); });
     widget.bind(SC.Widget.Events.PLAY, function() {
         state.isPlaying = true;
         $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
@@ -184,7 +256,7 @@ window.onload = function() {
 async function loadPlaylists(){
   const pls = await api('/api/playlists');
   $('#playlists').innerHTML = pls.map(p=>`
-    <div class="nav-item" data-view="playlist" data-id="${p.id}" onclick="loadPlaylist(${p.id})">
+    <div class="nav-item" data-view="playlist" data-id="${p.id}" onclick="loadPlaylist(${p.id}); closeMobileSidebar()">
       <svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
       ${esc(p.name)}
     </div>
@@ -192,8 +264,7 @@ async function loadPlaylists(){
 }
 
 async function loadLikes(){
-  state.currentView = 'likes';
-  state.isSearch = false;
+  state.currentView = 'likes'; state.isSearch = false;
   setActiveNav('likes');
   $('#list-container').innerHTML='<div class="empty">Загрузка...</div>';
   state.tracks = await api('/api/tracks');
@@ -201,9 +272,7 @@ async function loadLikes(){
 }
 
 async function loadPlaylist(id){
-  state.currentView = 'playlist';
-  state.currentPlaylistId = id;
-  state.isSearch = false;
+  state.currentView = 'playlist'; state.currentPlaylistId = id; state.isSearch = false;
   setActiveNav('playlist', id);
   $('#list-container').innerHTML='<div class="empty">Загрузка...</div>';
   state.tracks = await api('/api/playlists/'+id);
@@ -213,9 +282,7 @@ async function loadPlaylist(id){
 function setActiveNav(view, id=null){
   document.querySelectorAll('.nav-item').forEach(el=>{
     el.classList.remove('active');
-    if(el.dataset.view === view && (view !== 'playlist' || Number(el.dataset.id) === id)) {
-      el.classList.add('active');
-    }
+    if(el.dataset.view === view && (view !== 'playlist' || Number(el.dataset.id) === id)) el.classList.add('active');
   });
 }
 
@@ -225,9 +292,7 @@ function render(){
   
   let html = `<div class="track-list">
     <div class="track-header">
-      <div style="text-align:center">#</div>
-      <div>Название</div>
-      <div style="text-align:right">Действия</div>
+      <div style="text-align:center">#</div><div>Название</div><div style="text-align:right">Действия</div>
     </div>`;
     
   html += state.tracks.map((t,i)=>`
@@ -238,25 +303,20 @@ function render(){
         <div class="track-artist">${esc(t.artist||'Неизвестен')}</div>
       </div>
       <div class="track-actions">
-        <button class="icon-btn" onclick="event.stopPropagation(); addTrackMenu(${i})" title="Добавить в плейлист">
+        <button class="icon-btn" onclick="event.stopPropagation(); addTrackMenu(${i})">
           <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
         </button>
       </div>
     </div>`).join('');
-    
-  html += `</div>`;
-  l.innerHTML = html;
+  l.innerHTML = html + `</div>`;
 }
 
 function playFrom(idx){
   state.qi = idx;
   const t = state.tracks[idx];
   render();
-  
   if (t.url && t.url.includes('soundcloud.com')) {
-    widget.load(t.url, {
-      auto_play: true, color: '#fa2d48', hide_related: true, show_comments: false
-    });
+    widget.load(t.url, { auto_play: true, color: '#fa2d48', hide_related: true, show_comments: false });
   }
 }
 
@@ -270,8 +330,7 @@ function toggleShuffle(){
   if(state.shuffle) {
     btn.classList.add('active');
     state.tracks.sort(() => Math.random() - 0.5);
-    state.qi = -1;
-    render();
+    state.qi = -1; render();
   } else {
     btn.classList.remove('active');
     if(state.currentView === 'likes') loadLikes();
@@ -284,15 +343,12 @@ let st;$('#search').oninput=e=>{
   st=setTimeout(async ()=>{
     const q = e.target.value.trim();
     if(!q) { loadLikes(); return; }
-    state.isSearch = true;
-    setActiveNav(null);
+    state.isSearch = true; setActiveNav(null);
     $('#list-container').innerHTML='<div class="empty">Поиск...</div>';
     try {
       state.tracks = await api('/api/search?q='+encodeURIComponent(q));
       render();
-    } catch(e) {
-      $('#list-container').innerHTML='<div class="empty">Ничего не найдено</div>';
-    }
+    } catch(e) { $('#list-container').innerHTML='<div class="empty">Ничего не найдено</div>'; }
   }, 500);
 };
 
@@ -300,10 +356,7 @@ function closeModal(){$('#modal').style.display='none'}
 function importModal(){
   $('#modal-box').innerHTML = `
     <h3>Импорт из SoundCloud</h3>
-    <div class="input-group">
-      <label>Твой ник (или ссылка на профиль)</label>
-      <input id="sc-user" value="cekcyaji" placeholder="например: cekcyaji">
-    </div>
+    <div class="input-group"><label>Твой ник (или ссылка)</label><input id="sc-user" value="cekcyaji"></div>
     <div class="modal-actions">
       <button class="btn-ghost" onclick="closeModal()">Отмена</button>
       <button class="btn" onclick="startImport()">Загрузить</button>
@@ -313,10 +366,9 @@ function importModal(){
 }
 
 async function startImport(){
-  const user=$('#sc-user').value.trim();
-  if(!user) return;
+  const user=$('#sc-user').value.trim(); if(!user) return;
   closeModal();
-  $('#list-container').innerHTML='<div class="empty">Загружаю лайки... Это займет пару секунд.</div>';
+  $('#list-container').innerHTML='<div class="empty">Загружаю лайки...</div>';
   try {
     const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user})});
     const check = setInterval(async ()=>{
@@ -340,7 +392,7 @@ async function createPlaylist(){
 async function addTrackMenu(idx) {
   const t = state.tracks[idx];
   const pls = await api('/api/playlists');
-  if(!pls.length) return alert('Сначала создай плейлист в меню слева!');
+  if(!pls.length) return alert('Сначала создай плейлист!');
   const opts = pls.map((p,i)=>`${i+1}. ${p.name}`).join('\n');
   const choice = prompt(`В какой плейлист добавить?\n\n${opts}`);
   if(!choice) return;
@@ -391,18 +443,14 @@ def db():
 db()
 
 def get_artist_from_data(e):
-    # Пытаемся достать имя артиста из всех возможных мест
     artist = e.get("uploader") or e.get("artist")
     if not artist and " - " in e.get("title", ""):
         artist = e.get("title").split(" - ")[0]
-    
-    # Если все еще нет, парсим из URL (soundcloud.com/artist/track)
     url = e.get("webpage_url") or e.get("url") or ""
     if not artist and "soundcloud.com/" in url:
         parts = url.split("soundcloud.com/")[-1].split("/")
         if parts and parts[0] not in ['you', 'discover', 'search', 'tags', 'stream']:
             artist = parts[0].replace("-", " ").title()
-            
     return artist or "Неизвестен"
 
 def upsert(t):
@@ -446,21 +494,17 @@ def spawn(job, fn, *a, **kw):
 def sc_import(user, job):
     job.log(f"Загружаю лайки для {user}...")
     url = f"https://soundcloud.com/{user}/likes"
-    
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": "in_playlist", "ignoreerrors": True}
     
     with yt_dlp.YoutubeDL(opts) as y:
         info = y.extract_info(url, download=False)
-        
     entries = [e for e in (info.get("entries") or []) if e]
     job.log(f"Найдено {len(entries)} треков.")
     
     added = 0
     for e in entries:
         try:
-            # Убедимся, что URL - это именно публичная ссылка, а не API-шная
             t_url = e.get("webpage_url") or e.get("url")
-            
             tid = upsert({
                 "source": "soundcloud",
                 "source_id": e.get("id") or t_url,
@@ -469,9 +513,7 @@ def sc_import(user, job):
                 "url": t_url,
             })
             if tid: added += 1
-        except Exception:
-            pass
-            
+        except Exception: pass
     job.log(f"Успешно сохранено {added} треков.")
 
 def sc_search(q, job):
@@ -479,7 +521,6 @@ def sc_search(q, job):
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": "in_playlist"}
     with yt_dlp.YoutubeDL(opts) as y:
         info = y.extract_info(f"scsearch15:{q}", download=False)
-        
     entries = info.get("entries", [])
     results = []
     for e in entries:
@@ -493,10 +534,7 @@ def sc_search(q, job):
             "duration": e.get("duration"),
             "url": t_url,
         })
-        results.append({
-            "id": tid, "title": e.get("title"), "artist": get_artist_from_data(e),
-            "url": t_url
-        })
+        results.append({"id": tid, "title": e.get("title"), "artist": get_artist_from_data(e), "url": t_url})
     return results
 
 @app.route("/api/tracks")
