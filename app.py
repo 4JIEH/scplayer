@@ -17,7 +17,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>SCPlayer</title>
 <link rel="manifest" href="/manifest.json">
-<!-- Официальное API SoundCloud -->
 <script src="https://w.soundcloud.com/player/api.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
@@ -228,32 +227,28 @@ async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await 
 function toggleSidebar() { $('#sidebar').classList.toggle('open'); }
 function closeMobileSidebar() { if(window.innerWidth <= 768) $('#sidebar').classList.remove('open'); }
 
+const iframeContainer = document.getElementById('iframe-container');
 let widget;
-window.onload = function() {
-    try {
-        widget = SC.Widget(document.getElementById('sc-widget'));
-        
-        // Когда трек заканчивается
-        widget.bind(SC.Widget.Events.FINISH, function() {
-            if (state.repeat) {
-                // Если повтор включен, играем этот же
-                playFrom(state.qi); 
-            } else {
-                // Иначе следующий
-                nextTrack();
-            }
+
+// Функция для привязки событий к новому iframe
+function bindEventsToWidget(w) {
+    w.bind(SC.Widget.Events.READY, function() {
+        w.bind(SC.Widget.Events.FINISH, function() {
+            if (state.repeat) playFrom(state.qi);
+            else nextTrack();
         });
-        
-        widget.bind(SC.Widget.Events.PLAY, function() {
+        w.bind(SC.Widget.Events.PLAY, function() {
             $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
         });
-        widget.bind(SC.Widget.Events.PAUSE, function() {
+        w.bind(SC.Widget.Events.PAUSE, function() {
             $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
         });
-    } catch(e) {
-        console.error("Widget API Error:", e);
-    }
-};
+    });
+}
+
+// Первичная инициализация
+widget = SC.Widget(document.getElementById('sc-widget'));
+bindEventsToWidget(widget);
 
 async function loadPlaylists(){
   const pls = await api('/api/playlists');
@@ -317,8 +312,25 @@ function playFrom(idx){
   state.qi = idx;
   const t = state.tracks[idx];
   render();
-  if (t.url && t.url.includes('soundcloud.com') && widget) {
-    widget.load(t.url, { auto_play: true, color: '#fa2d48', hide_related: true, show_comments: false });
+  
+  if (t.url && t.url.includes('soundcloud.com')) {
+    const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23fa2d48&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
+    
+    // ГЛАВНЫЙ ФИКС ДЛЯ IOS: физически удаляем старый iframe и вставляем новый
+    const newIframe = document.createElement('iframe');
+    newIframe.id = 'sc-widget';
+    newIframe.src = widgetUrl;
+    newIframe.allow = 'autoplay';
+    newIframe.style.width = '100%';
+    newIframe.style.height = '100%';
+    newIframe.style.border = 'none';
+    
+    iframeContainer.innerHTML = '';
+    iframeContainer.appendChild(newIframe);
+    
+    // Перепривязываем события к новому iframe
+    widget = SC.Widget(newIframe);
+    bindEventsToWidget(widget);
   }
 }
 
