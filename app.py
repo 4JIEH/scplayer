@@ -108,23 +108,23 @@ def sc_import(url, cookies_text, job):
                     "source": "soundcloud",
                     "source_id": full.get("id") or e.get("id") or e.get("url"),
                     "title": full.get("title") or e.get("title") or "Untitled",
-                    "artist": full.get("uploader") or full.get("artist"),
-                    "genre": full.get("genre"),
-                    "duration": full.get("duration"),
+                    "artist": full.get("uploader") or full.get("artist") or e.get("uploader"),
+                    "genre": full.get("genre") or e.get("genre"),
+                    "duration": full.get("duration") or e.get("duration"),
                     "url": full.get("webpage_url") or e.get("url"),
-                    "artwork_url": full.get("thumbnail"),
+                    "artwork_url": full.get("thumbnail") or e.get("thumbnail"),
                 })
                 success = True
-                time.sleep(1.0)
+                time.sleep(1.5)
             except Exception as ex:
                 if "429" in str(ex) or "Too Many Requests" in str(ex):
-                    job.log(f"Бан от SoundCloud (429). Жду 15 секунд...")
-                    time.sleep(15)
+                    job.log(f"Бан от SoundCloud (429). Жду 20 секунд...")
+                    time.sleep(20)
                     retries += 1
                 else:
                     job.log(f"skip {i}: {ex}")
                     success = True
-                    time.sleep(1.0)
+                    time.sleep(1.5)
                     
         job.done = i + 1
     job.log("готово")
@@ -138,18 +138,23 @@ def resolve(t):
         return ("url", hit[0])
     if not t.get("url"): return (None, None)
     
-    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True}) as y:
-        info = y.extract_info(t["url"], download=False)
-    if not info: return (None, None)
-    direct = info.get("url")
-    if not direct:
-        fmts = [f for f in (info.get("formats") or []) if f.get("url") and f.get("acodec") not in (None, "none")]
-        if fmts:
-            fmts.sort(key=lambda f: f.get("abr") or 0, reverse=True)
-            direct = fmts[0]["url"]
-    if direct:
-        STREAM_CACHE[t["id"]] = (direct, time.time() + 3600)
-    return ("url", direct)
+    try:
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True}) as y:
+            info = y.extract_info(t["url"], download=False)
+        if info:
+            direct = info.get("url")
+            if not direct:
+                fmts = [f for f in (info.get("formats") or []) if f.get("url") and f.get("acodec") not in (None, "none")]
+                if fmts:
+                    fmts.sort(key=lambda f: f.get("abr") or 0, reverse=True)
+                    direct = fmts[0]["url"]
+            if direct:
+                STREAM_CACHE[t["id"]] = (direct, time.time() + 3600)
+                return ("url", direct)
+    except Exception as e:
+        print(f"DRM/Skip error for {t['id']}: {e}")
+        return (None, None)
+    return (None, None)
 
 def tg_import(token, chat_id, job):
     base = f"https://api.telegram.org/bot{token}"
@@ -196,10 +201,10 @@ def api_tracks():
     q = request.args.get("q", "")
     artist = request.args.get("artist", "")
     genre = request.args.get("genre", "")
-    sort = request.args.get("sort", "added_at")
+    sort = request.args.get("sort", "title")
     asc = request.args.get("asc") == "1"
     allowed = {"title", "artist", "genre", "duration", "added_at"}
-    sort = sort if sort in allowed else "added_at"
+    sort = sort if sort in allowed else "title"
     wh, p = [], []
     if q:
         wh.append("(title LIKE ? OR artist LIKE ? OR genre LIKE ?)")
@@ -215,8 +220,8 @@ def api_tracks():
 def api_facets():
     c = db()
     return jsonify({
-        "artists": [dict(r) for r in c.execute("SELECT artist,COUNT(*) n FROM tracks WHERE artist<>'' GROUP BY artist ORDER BY n DESC")],
-        "genres":  [dict(r) for r in c.execute("SELECT genre,COUNT(*) n FROM tracks WHERE genre<>'' GROUP BY genre ORDER BY n DESC")],
+        "artists": [dict(r) for r in c.execute("SELECT artist,COUNT(*) n FROM tracks WHERE artist<>'' AND artist IS NOT NULL GROUP BY artist ORDER BY n DESC")],
+        "genres":  [dict(r) for r in c.execute("SELECT genre,COUNT(*) n FROM tracks WHERE genre<>'' AND genre IS NOT NULL GROUP BY genre ORDER BY n DESC")],
         "stats": {"tracks": c.execute("SELECT COUNT(*) n FROM tracks").fetchone()["n"]},
     })
 
@@ -255,15 +260,18 @@ def api_stream(tid):
         h = {"User-Agent": "Mozilla/5.0"}
         rng = request.headers.get("Range")
         if rng: h["Range"] = rng
-        up = requests.get(val, headers=h, stream=True, timeout=30)
-        def gen():
-            for ch in up.iter_content(65536):
-                if ch: yield ch
-        hdr = {"Content-Type": up.headers.get("Content-Type", "audio/mpeg"),
-               "Accept-Ranges": "bytes"}
-        for k in ("Content-Length", "Content-Range"):
-            if k in up.headers: hdr[k] = up.headers[k]
-        return Response(gen(), status=up.status_code, headers=hdr)
+        try:
+            up = requests.get(val, headers=h, stream=True, timeout=30)
+            def gen():
+                for ch in up.iter_content(65536):
+                    if ch: yield ch
+            hdr = {"Content-Type": up.headers.get("Content-Type", "audio/mpeg"),
+                   "Accept-Ranges": "bytes"}
+            for k in ("Content-Length", "Content-Range"):
+                if k in up.headers: hdr[k] = up.headers[k]
+            return Response(gen(), status=up.status_code, headers=hdr)
+        except:
+            abort(502)
     abort(502)
 
 MANIFEST = {
@@ -288,7 +296,7 @@ def sw():
 def icon192():
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (192, 192), (255, 85, 0))
-    ImageDraw.Draw(img).text("SC", fill="white")
+    ImageDraw.Draw(img).text((60, 80), "SC", fill="white") # ИСПРАВЛЕНО: добавлены координаты x,y
     buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
     return send_file(buf, mimetype="image/png")
 
@@ -296,7 +304,7 @@ def icon192():
 def icon512():
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (512, 512), (255, 85, 0))
-    ImageDraw.Draw(img).text("SC", fill="white")
+    ImageDraw.Draw(img).text((180, 220), "SC", fill="white") # ИСПРАВЛЕНО
     buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
     return send_file(buf, mimetype="image/png")
 
@@ -396,7 +404,7 @@ body{background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,"Segoe UI"
 
 <script>
 const $=s=>document.querySelector(s), audio=$('#audio');
-const state={tracks:[],queue:[],qi:-1,shuffle:true,f:{q:'',artist:'',genre:''},sort:'added_at',asc:false};
+const state={tracks:[],queue:[],qi:-1,shuffle:true,f:{q:'',artist:'',genre:''},sort:'title',asc:true};
 const fmt=s=>{s=Math.round(s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
 const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -481,9 +489,9 @@ $('#btn-sc').onclick=()=>{
     <h3>Импорт SoundCloud</h3>
     <label>Ссылка на лайки</label>
     <input id="sc-url" placeholder="https://soundcloud.com/твой_ник/likes">
-    <label>Cookies (из расширения "Get cookies.txt")</label>
+    <label>Cookies</label>
     <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..."></textarea>
-    <div class="hint">Поставь в браузере расширение <b>Get cookies.txt LOCALLY</b>. Зайди на SoundCloud, нажми на расширение и выбери <b>Export</b>. Открой скачанный файл блокнотом, скопируй ВЕСЬ текст и вставь сюда.</div>
+    <div class="hint">Вставь ссылку и текст из файла cookies.txt.</div>
     <div class="log" id="sc-log"></div>
     <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startScImport()">Импорт</button></div>
   `);
@@ -501,12 +509,11 @@ window.startScImport = async () => {
 $('#btn-tg').onclick=()=>{
   openModal(`
     <h3>Импорт Telegram</h3>
-    <div class="hint" style="margin-bottom:10px">Создай бота: @BotFather в Telegram → /newbot → получишь токен. Потом напиши боту любое сообщение, чтобы он видел чат.</div>
+    <div class="hint" style="margin-bottom:10px">Создай бота: @BotFather в Telegram → /newbot → получишь токен. Потом напиши боту любое сообщение.</div>
     <label>Токен бота</label>
     <input id="tg-token" placeholder="123456:ABC-DEF...">
     <label>ID чата</label>
     <input id="tg-chat" placeholder="-100123456789 или твой user_id">
-    <div class="hint">Свой ID узнаешь у @userinfobot. Для канала/группы: добавь бота админом и вставь -100...</div>
     <div class="log" id="tg-log"></div>
     <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startTgImport()">Импорт</button></div>
   `);
