@@ -70,71 +70,86 @@ def spawn(job, fn, *a, **kw):
     return job
 
 def sc_import(url, cookies_text, job):
+    m = re.search(r'soundcloud\.com/([^/]+)', url)
+    if not m: raise RuntimeError("Неверная ссылка")
+    user = m.group(1)
+    
     headers = {"User-Agent": "Mozilla/5.0"}
+    oauth_token = None
+    
+    # Достаем oauth_token из куки
     if cookies_text:
-        clean = ""
         for line in cookies_text.splitlines():
-            if line.strip() and not line.startswith("#"):
-                parts = line.split("\t")
-                if len(parts) >= 7: clean += f"{parts[5]}={parts[6]}; "
-        headers["Cookie"] = clean
+            parts = line.split("\t")
+            if len(parts) >= 7:
+                if parts[5] == "oauth_token":
+                    oauth_token = parts[6]
+                headers["Cookie"] = headers.get("Cookie", "") + f"{parts[5]}={parts[6]}; "
+                
+    if not oauth_token:
+        raise RuntimeError("Не найден oauth_token в куки!")
 
-    job.log(f"Скачиваю HTML страницы: {url}")
-    r = requests.get(url, headers=headers, timeout=15)
-    
-    if r.status_code != 200:
-        raise RuntimeError(f"Ошибка загрузки страницы ({r.status_code})")
+    # Получаем client_id
+    job.log("Получаю ключ SoundCloud...")
+    html = requests.get("https://soundcloud.com/", headers=headers, timeout=10).text
+    scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
+    client_id = None
+    for script in reversed(scripts):
+        js = requests.get(script, timeout=10).text
+        cm = re.search(r'client_id:"([a-zA-Z0-9]{32})"', js)
+        if cm: client_id = cm.group(1); break
+    if not client_id: raise RuntimeError("Ошибка получения client_id")
 
-    job.log("Ищу треки в коде страницы...")
+    # Формируем URL API с токеном
+    job.log("Загружаю треки через API...")
+    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200&linked_partitioning=1"
+    headers["Authorization"] = f"OAuth {oauth_token}"
     
-    # SoundCloud прячет данные в тегах <script> или в HTML
-    # Мы ищем ссылки на треки
-    matches = re.findall(r'href="(/[^/]+/[^/"]+)"', r.text)
+    all_tracks = []
     
-    # Убираем дубликаты и мусор
-    track_urls = []
-    for m in matches:
-        if m not in track_urls and "/sets/" not in m and "/likes" not in m and "/tracks" not in m:
-            track_urls.append(m)
+    while api_url:
+        r = requests.get(api_url, headers=headers, timeout=15)
+        if r.status_code != 200: 
+            raise RuntimeError(f"Ошибка API ({r.status_code}): {r.text}")
+            
+        data = r.json()
+        all_tracks.extend(data.get("collection", []))
+        
+        # Проверяем пагинацию (следующая страница)
+        api_url = data.get("next_href")
+        job.log(f"Скачано {len(all_tracks)} треков...")
+        time.sleep(0.5)
 
-    # Ищем данные в JSON внутри скрипта
-    json_data = re.search(r'window\.__sc_hydration = (\[\{.*?\}\]);', r.text)
-    if json_data:
+    job.total = len(all_tracks)
+    job.log(f"Всего найдено {job.total} треков. Сохраняю...")
+
+    for i, item in enumerate(all_tracks):
         try:
-            data = json.loads(json_data.group(1))
-            for item in data:
-                if item.get("hydratable") == "playlist":
-                    tracks = item.get("data", {}).get("tracks", [])
-                    for t in tracks:
-                        track_url = t.get("permalink_url")
-                        if track_url:
-                            upsert({
-                                "source": "soundcloud",
-                                "source_id": t.get("id"),
-                                "title": t.get("title", "Untitled"),
-                                "artist": t.get("user", {}).get("username"),
-                                "genre": t.get("genre"),
-                                "duration": t.get("duration", 0) / 1000.0,
-                                "url": track_url,
-                            })
-                            job.done += 1
-            job.log(f"Найдено через JSON: {job.done}")
-        except Exception as e:
-            job.log(f"Ошибка JSON: {e}")
+            track = item.get("track") or item
+            if not track or track.get("kind") != "track":
+                job.done = i + 1
+                continue
+                
+            # Проверяем, что это нормальный трек и у него есть ссылка
+            permalink = track.get("permalink_url")
+            if not permalink or not permalink.startswith("https://soundcloud.com/"):
+                job.done = i + 1
+                continue
 
-    if job.done == 0:
-        # Если JSON не сработал, пробуем вытащить через ссылки
-        job.log("JSON не найден, пробую через ссылки...")
-        job.total = len(track_urls)
-        for i, u in enumerate(track_urls):
             upsert({
                 "source": "soundcloud",
-                "source_id": u,
-                "title": u.split("/")[-1],
-                "url": "https://soundcloud.com" + u,
+                "source_id": track.get("id"),
+                "title": track.get("title", "Untitled"),
+                "artist": track.get("user", {}).get("username"),
+                "genre": track.get("genre"),
+                "duration": track.get("duration", 0) / 1000.0,
+                "url": permalink,
+                "artwork_url": track.get("artwork_url"),
             })
-            job.done = i + 1
-
+        except Exception as ex:
+            job.log(f"skip {i}: {ex}")
+        job.done = i + 1
+        
     job.log("готово")
 
 @app.route("/api/tracks")
@@ -282,9 +297,11 @@ function playFrom(idx){
   $('#np-title').textContent = t.title + (t.artist ? ' — ' + t.artist : '');
   
   if (t.source === 'soundcloud' && t.url) {
+    // Виджет SoundCloud
     const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23ff5500&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
     $('#sc-widget').src = widgetUrl;
   } else {
+    // Если это локальный трек из Telegram
     $('#sc-widget').src = `/api/stream/${t.id}`; 
   }
 }
@@ -296,7 +313,7 @@ window.closeModal=()=>{$('#modal').style.display='none'}
 
 $('#btn-sc').onclick=()=>{
   openModal(`
-    <h3>Импорт SoundCloud</h3>
+    <h3>Импорт SoundCloud (API)</h3>
     <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Ссылка на лайки</label>
     <input id="sc-url" value="https://soundcloud.com/cekcyaji/likes" style="width:100%;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;">
     <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Cookies</label>
@@ -320,8 +337,3 @@ loadTracks();
 </script>
 </body>
 </html>
-"""
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, threaded=True)
