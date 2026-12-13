@@ -15,82 +15,42 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>SCPlayer</title>
 <link rel="manifest" href="/manifest.json">
-<!-- Подключаем официальный API SoundCloud -->
 <script src="https://w.soundcloud.com/player/api.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 :root{
-  --bg:#000000;
-  --sidebar:#1c1c1e;
-  --player-bg:rgba(28,28,30,0.85);
-  --line:#2c2c2e;
-  --fg:#ffffff;
-  --dim:#8e8e93;
-  --acc:#fa2d48;
-  --hover:#2c2c2e;
+  --bg:#000000; --sidebar:#1c1c1e; --player-bg:rgba(28,28,30,0.85);
+  --line:#2c2c2e; --fg:#ffffff; --dim:#8e8e93; --acc:#fa2d48; --hover:#2c2c2e;
 }
 body{
-  background:var(--bg);color:var(--fg);
-  font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
   height:100dvh;display:flex;overflow:hidden;
 }
-#sidebar{
-  width:260px;background:var(--sidebar);border-right:1px solid var(--line);
-  display:flex;flex-direction:column;flex-shrink:0;
-}
-.logo{
-  padding:24px 20px;font-size:22px;font-weight:700;color:var(--fg);
-  letter-spacing:-0.5px;display:flex;align-items:center;gap:8px;
-}
+#sidebar{width:260px;background:var(--sidebar);border-right:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0;}
+.logo{padding:24px 20px;font-size:22px;font-weight:700;color:var(--fg);letter-spacing:-0.5px;display:flex;align-items:center;gap:8px;}
 .logo svg{fill:var(--acc);width:24px;height:24px;}
 .nav{padding:0 12px;overflow-y:auto;flex:1;}
 .nav-title{font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:var(--dim);margin:24px 12px 8px;font-weight:600;}
-.nav-item{
-  padding:8px 12px;border-radius:8px;cursor:pointer;color:var(--fg);
-  display:flex;align-items:center;gap:10px;margin-bottom:2px;font-weight:500;
-  transition:background 0.2s;
-}
+.nav-item{padding:8px 12px;border-radius:8px;cursor:pointer;color:var(--fg);display:flex;align-items:center;gap:10px;margin-bottom:2px;font-weight:500;transition:background 0.2s;}
 .nav-item:hover{background:var(--hover);}
 .nav-item.active{color:var(--acc);}
 .nav-item.active svg{fill:var(--acc);}
 .nav-item svg{fill:var(--dim);width:18px;height:18px;}
 
 #main{flex:1;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);}
-#header{
-  padding:16px 24px;display:flex;align-items:center;gap:16px;
-  background:rgba(0,0,0,0.8);backdrop-filter:blur(20px);z-index:10;
-  border-bottom:1px solid var(--line);
-}
+#header{padding:16px 24px;display:flex;align-items:center;gap:16px;background:rgba(0,0,0,0.8);backdrop-filter:blur(20px);z-index:10;border-bottom:1px solid var(--line);}
 .search-wrapper{flex:1;position:relative;max-width:600px;}
-.search-wrapper svg{
-  position:absolute;left:12px;top:50%;transform:translateY(-50%);
-  fill:var(--dim);width:16px;height:16px;
-}
-#search{
-  width:100%;padding:10px 12px 10px 36px;background:#1c1c1e;color:var(--fg);
-  border:none;border-radius:8px;font-size:15px;outline:none;transition:0.2s;
-}
+.search-wrapper svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);fill:var(--dim);width:16px;height:16px;}
+#search{width:100%;padding:10px 12px 10px 36px;background:#1c1c1e;color:var(--fg);border:none;border-radius:8px;font-size:15px;outline:none;transition:0.2s;}
 #search:focus{background:#2c2c2e;box-shadow:0 0 0 2px rgba(250,45,72,0.3);}
-#shuffle-btn{
-  background:#1c1c1e;color:var(--fg);border:none;padding:10px 16px;
-  border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;
-  display:flex;align-items:center;gap:6px;transition:0.2s;
-}
+#shuffle-btn{background:#1c1c1e;color:var(--fg);border:none;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;transition:0.2s;}
 #shuffle-btn:hover{background:#2c2c2e;}
 #shuffle-btn.active{color:var(--acc);}
 
-#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:280px;}
+#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:300px;}
 .track-list{display:flex;flex-direction:column;width:100%;}
-.track-header{
-  display:grid;grid-template-columns:40px 1fr 120px;gap:16px;
-  padding:0 16px 8px;border-bottom:1px solid var(--line);
-  font-size:12px;color:var(--dim);font-weight:600;text-transform:uppercase;
-  letter-spacing:0.5px;
-}
-.track{
-  display:grid;grid-template-columns:40px 1fr 120px;gap:16px;align-items:center;
-  padding:10px 16px;border-radius:8px;cursor:pointer;transition:background 0.15s;
-}
+.track-header{display:grid;grid-template-columns:40px 1fr 120px;gap:16px;padding:0 16px 8px;border-bottom:1px solid var(--line);font-size:12px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:0.5px;}
+.track{display:grid;grid-template-columns:40px 1fr 120px;gap:16px;align-items:center;padding:10px 16px;border-radius:8px;cursor:pointer;transition:background 0.15s;}
 .track:hover{background:var(--hover);}
 .track.playing .track-title{color:var(--acc);}
 .track.playing .track-idx{color:var(--acc);}
@@ -104,49 +64,23 @@ body{
 .icon-btn:hover{color:var(--fg);}
 .icon-btn svg{fill:currentColor;width:20px;height:20px;}
 
-/* Player */
-#player{
-  position:fixed;bottom:0;left:0;right:0;z-index:100;
-  background:var(--player-bg);backdrop-filter:blur(30px);-webkit-backdrop-filter:blur(30px);
-  border-top:1px solid var(--line);padding:12px 24px;
-  padding-bottom:calc(12px + env(safe-area-inset-bottom));
-  display:flex;justify-content:center;
-}
+#player{position:fixed;bottom:0;left:0;right:0;z-index:100;background:var(--player-bg);backdrop-filter:blur(30px);border-top:1px solid var(--line);padding:12px 24px;padding-bottom:calc(12px + env(safe-area-inset-bottom));display:flex;justify-content:center;}
 .player-inner{width:100%;max-width:800px;display:flex;flex-direction:column;gap:10px;}
-
-/* Кастомные кнопки управления */
 .controls{display:flex;justify-content:center;align-items:center;gap:24px;}
-.control-btn{
-  background:none;border:none;color:var(--fg);cursor:pointer;
-  display:flex;align-items:center;justify-content:center;transition:color 0.2s;
-}
+.control-btn{background:none;border:none;color:var(--fg);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:color 0.2s;}
 .control-btn:hover{color:var(--acc);}
 .control-btn svg{width:28px;height:28px;fill:currentColor;}
 .control-btn.play-btn svg{width:36px;height:36px;}
 
-#iframe-container{
-  border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.5);
-  height:166px;background:#000;
-}
+#iframe-container{border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.5);height:166px;background:#000;}
 iframe{width:100%;height:100%;border:none;}
 
-/* Modal */
-#modal{
-  position:fixed;inset:0;background:rgba(0,0,0,0.6);
-  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
-  display:none;align-items:center;justify-content:center;z-index:200;padding:20px;
-}
-.modal-content{
-  background:#1c1c1e;border-radius:16px;padding:24px;width:100%;max-width:400px;
-  box-shadow:0 20px 40px rgba(0,0,0,0.4);
-}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,0.6);backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:200;padding:20px;}
+.modal-content{background:#1c1c1e;border-radius:16px;padding:24px;width:100%;max-width:400px;box-shadow:0 20px 40px rgba(0,0,0,0.4);}
 .modal-content h3{margin-bottom:16px;font-size:20px;font-weight:600;}
 .input-group{margin-bottom:16px;}
 .input-group label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px;font-weight:500;}
-.input-group input{
-  width:100%;padding:12px;background:#000;color:var(--fg);
-  border:1px solid var(--line);border-radius:8px;font-size:15px;outline:none;
-}
+.input-group input{width:100%;padding:12px;background:#000;color:var(--fg);border:1px solid var(--line);border-radius:8px;font-size:15px;outline:none;}
 .input-group input:focus{border-color:var(--acc);}
 .modal-actions{display:flex;gap:12px;justify-content:flex-end;margin-top:24px;}
 .btn{background:var(--acc);color:#fff;border:none;padding:10px 20px;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;}
@@ -154,11 +88,9 @@ iframe{width:100%;height:100%;border:none;}
 .btn-ghost{background:none;border:none;color:var(--fg);padding:10px 20px;font-size:15px;font-weight:600;cursor:pointer;}
 .btn-ghost:hover{color:var(--dim);}
 .empty{padding:60px;text-align:center;color:var(--dim);font-size:15px;}
-
 ::-webkit-scrollbar{width:8px;}
 ::-webkit-scrollbar-track{background:transparent;}
 ::-webkit-scrollbar-thumb{background:#3a3a3c;border-radius:4px;}
-::-webkit-scrollbar-thumb:hover{background:#48484a;}
 </style>
 </head>
 <body>
@@ -204,7 +136,6 @@ iframe{width:100%;height:100%;border:none;}
 
 <div id="player">
   <div class="player-inner">
-    <!-- Новые кнопки управления -->
     <div class="controls">
       <button class="control-btn" onclick="prevTrack()">
         <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
@@ -218,7 +149,8 @@ iframe{width:100%;height:100%;border:none;}
     </div>
     
     <div id="iframe-container">
-      <iframe id="sc-widget" allow="autoplay"></iframe>
+      <!-- Инициализируем виджет базовым треком, чтобы API подцепилось -->
+      <iframe id="sc-widget" src="https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/293&color=%23fa2d48&auto_play=false" allow="autoplay"></iframe>
     </div>
   </div>
 </div>
@@ -233,17 +165,12 @@ const state={tracks:[], currentView:'likes', currentPlaylistId:null, qi:-1, shuf
 const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await r.text());return r.json()}
 
-// Инициализация виджета
 let widget;
 window.onload = function() {
     widget = SC.Widget(document.getElementById('sc-widget'));
-    
-    // Слушаем событие окончания трека
     widget.bind(SC.Widget.Events.FINISH, function() {
-        nextTrack(); // Включаем следующий
+        nextTrack();
     });
-    
-    // Слушаем плей/паузу для обновления иконки
     widget.bind(SC.Widget.Events.PLAY, function() {
         state.isPlaying = true;
         $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
@@ -327,45 +254,23 @@ function playFrom(idx){
   render();
   
   if (t.url && t.url.includes('soundcloud.com')) {
-    // Вместо замены src, используем API виджета
     widget.load(t.url, {
-      auto_play: true,
-      color: '#fa2d48',
-      hide_related: true,
-      show_comments: false,
-      show_user: true,
-      show_reposts: false,
-      show_teaser: false
+      auto_play: true, color: '#fa2d48', hide_related: true, show_comments: false
     });
   }
 }
 
-function nextTrack(){
-  if(state.qi + 1 < state.tracks.length) {
-    playFrom(state.qi + 1);
-  }
-}
-
-function prevTrack(){
-  if(state.qi - 1 >= 0) {
-    playFrom(state.qi - 1);
-  }
-}
-
-function togglePlay(){
-  if(widget) {
-    widget.toggle();
-  }
-}
+function nextTrack(){ if(state.qi + 1 < state.tracks.length) playFrom(state.qi + 1); }
+function prevTrack(){ if(state.qi - 1 >= 0) playFrom(state.qi - 1); }
+function togglePlay(){ if(widget) widget.toggle(); }
 
 function toggleShuffle(){
   state.shuffle = !state.shuffle;
   const btn = $('#shuffle-btn');
   if(state.shuffle) {
     btn.classList.add('active');
-    // Перемешиваем текущий список
     state.tracks.sort(() => Math.random() - 0.5);
-    state.qi = -1; // Сбрасываем текущий индекс, чтобы не играло старое
+    state.qi = -1;
     render();
   } else {
     btn.classList.remove('active');
@@ -374,13 +279,11 @@ function toggleShuffle(){
   }
 }
 
-// Поиск
 let st;$('#search').oninput=e=>{
   clearTimeout(st);
   st=setTimeout(async ()=>{
     const q = e.target.value.trim();
     if(!q) { loadLikes(); return; }
-    
     state.isSearch = true;
     setActiveNav(null);
     $('#list-container').innerHTML='<div class="empty">Поиск...</div>';
@@ -393,7 +296,6 @@ let st;$('#search').oninput=e=>{
   }, 500);
 };
 
-// Модалки
 function closeModal(){$('#modal').style.display='none'}
 function importModal(){
   $('#modal-box').innerHTML = `
@@ -439,11 +341,9 @@ async function addTrackMenu(idx) {
   const t = state.tracks[idx];
   const pls = await api('/api/playlists');
   if(!pls.length) return alert('Сначала создай плейлист в меню слева!');
-  
   const opts = pls.map((p,i)=>`${i+1}. ${p.name}`).join('\n');
   const choice = prompt(`В какой плейлист добавить?\n\n${opts}`);
   if(!choice) return;
-  
   const p = pls[Number(choice)-1];
   if(p) {
     await api(`/api/playlists/${p.id}/add`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({track: t})});
@@ -490,6 +390,21 @@ def db():
 
 db()
 
+def get_artist_from_data(e):
+    # Пытаемся достать имя артиста из всех возможных мест
+    artist = e.get("uploader") or e.get("artist")
+    if not artist and " - " in e.get("title", ""):
+        artist = e.get("title").split(" - ")[0]
+    
+    # Если все еще нет, парсим из URL (soundcloud.com/artist/track)
+    url = e.get("webpage_url") or e.get("url") or ""
+    if not artist and "soundcloud.com/" in url:
+        parts = url.split("soundcloud.com/")[-1].split("/")
+        if parts and parts[0] not in ['you', 'discover', 'search', 'tags', 'stream']:
+            artist = parts[0].replace("-", " ").title()
+            
+    return artist or "Неизвестен"
+
 def upsert(t):
     c = db()
     c.execute("""INSERT INTO tracks (source,source_id,title,artist,genre,duration,url,local_path,artwork_url)
@@ -532,13 +447,7 @@ def sc_import(user, job):
     job.log(f"Загружаю лайки для {user}...")
     url = f"https://soundcloud.com/{user}/likes"
     
-    opts = {
-        "quiet": True, 
-        "no_warnings": True, 
-        "skip_download": True,
-        "extract_flat": "in_playlist", 
-        "ignoreerrors": True
-    }
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "extract_flat": "in_playlist", "ignoreerrors": True}
     
     with yt_dlp.YoutubeDL(opts) as y:
         info = y.extract_info(url, download=False)
@@ -549,12 +458,15 @@ def sc_import(user, job):
     added = 0
     for e in entries:
         try:
+            # Убедимся, что URL - это именно публичная ссылка, а не API-шная
+            t_url = e.get("webpage_url") or e.get("url")
+            
             tid = upsert({
                 "source": "soundcloud",
-                "source_id": e.get("id") or e.get("url"),
+                "source_id": e.get("id") or t_url,
                 "title": e.get("title", "Untitled"),
-                "artist": e.get("uploader") or e.get("artist"),
-                "url": e.get("webpage_url") or e.get("url"),
+                "artist": get_artist_from_data(e),
+                "url": t_url,
             })
             if tid: added += 1
         except Exception:
@@ -572,17 +484,18 @@ def sc_search(q, job):
     results = []
     for e in entries:
         if not e: continue
+        t_url = e.get("webpage_url") or e.get("url")
         tid = upsert({
             "source": "soundcloud",
-            "source_id": e.get("id") or e.get("url"),
+            "source_id": e.get("id") or t_url,
             "title": e.get("title", "Untitled"),
-            "artist": e.get("uploader") or e.get("artist"),
+            "artist": get_artist_from_data(e),
             "duration": e.get("duration"),
-            "url": e.get("webpage_url") or e.get("url"),
+            "url": t_url,
         })
         results.append({
-            "id": tid, "title": e.get("title"), "artist": e.get("uploader"),
-            "url": e.get("webpage_url") or e.get("url")
+            "id": tid, "title": e.get("title"), "artist": get_artist_from_data(e),
+            "url": t_url
         })
     return results
 
