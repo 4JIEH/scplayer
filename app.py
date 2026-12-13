@@ -1,6 +1,6 @@
 import os, re, json, time, uuid, threading, sqlite3, hashlib, io
-from flask import Flask, request, jsonify, send_file, Response, abort
-import yt_dlp
+from flask import Flask, request, jsonify, send_file, Response, abort, stream_with_context
+import requests, yt_dlp
 
 app = Flask(__name__)
 DB = os.environ.get("SCPLAYER_DB", "/app/library.db")
@@ -17,7 +17,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>SCPlayer</title>
 <link rel="manifest" href="/manifest.json">
-<script src="https://w.soundcloud.com/player/api.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 :root{
@@ -26,16 +25,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
-
-/* Иконки не перехватывают клики */
 svg { pointer-events: none; }
 button, .nav-item, .track { touch-action: manipulation; }
-
 body{
   background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
   height:100dvh;display:flex;overflow:hidden;
 }
-
 #sidebar{
   width:260px;background:var(--sidebar);border-right:1px solid var(--line);
   display:flex;flex-direction:column;flex-shrink:0;transition:transform 0.3s ease;
@@ -75,7 +70,7 @@ body{
 #shuffle-btn{background:#1c1c1e;color:var(--fg);border:none;padding:12px 16px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;}
 #shuffle-btn.active{color:var(--acc);}
 
-#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:320px;-webkit-overflow-scrolling:touch;}
+#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:200px;-webkit-overflow-scrolling:touch;}
 .track-list{display:flex;flex-direction:column;width:100%;}
 .track-header{
   display:grid;grid-template-columns:40px 1fr 120px;gap:16px;
@@ -112,9 +107,6 @@ body{
 .control-btn svg{width:32px;height:32px;fill:currentColor;}
 .control-btn.play-btn svg{width:40px;height:40px;}
 
-#iframe-container{border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.5);height:166px;background:#000;}
-iframe{width:100%;height:100%;border:none;}
-
 #modal{position:fixed;inset:0;background:rgba(0,0,0,0.6);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:200;padding:20px;}
 .modal-content{background:#1c1c1e;border-radius:16px;padding:24px;width:100%;max-width:400px;}
 .modal-content h3{margin-bottom:16px;font-size:20px;font-weight:600;}
@@ -126,48 +118,29 @@ iframe{width:100%;height:100%;border:none;}
 .btn{background:var(--acc);color:#fff;border:none;padding:12px 24px;border-radius:8px;font-size:16px;font-weight:600;cursor:pointer;}
 .btn-ghost{background:none;border:none;color:var(--fg);padding:12px 24px;font-size:16px;font-weight:600;cursor:pointer;}
 .empty{padding:60px;text-align:center;color:var(--dim);font-size:15px;}
+#loading{display:none;position:fixed;top:20%;left:50%;transform:translateX(-50%);background:var(--acc);color:white;padding:8px 16px;border-radius:20px;font-size:14px;font-weight:600;z-index:999;}
 
-/* ФИКС ДЛЯ МОБИЛОК С ВЫРЕЗОМ (IPHONE) */
 @media (max-width: 768px) {
   #sidebar {
-    position: fixed;
-    top: 0; left: 0; bottom: 0;
-    transform: translateX(-100%);
-    box-shadow: 5px 0 30px rgba(0,0,0,0.8);
-    pointer-events: none; 
-    padding-top: var(--safe-top); /* Опускаем меню ниже часов */
+    position: fixed;top: 0;left: 0;bottom: 0;transform: translateX(-100%);
+    box-shadow: 5px 0 30px rgba(0,0,0,0.8);pointer-events: none; 
+    padding-top: var(--safe-top);
   }
-  #sidebar.open {
-    transform: translateX(0);
-    pointer-events: auto;
-  }
+  #sidebar.open { transform: translateX(0); pointer-events: auto; }
   #close-sidebar, #hamburger { display: block; }
-  
-  /* ГЛАВНЫЙ ФИКС: Опускаем верхнюю панель ниже острова */
-  #header { 
-    padding: 10px 16px; 
-    padding-top: calc(10px + var(--safe-top)); /* Жестко отступаем от верха */
-    gap: 12px; 
-  }
-  
+  #header { padding: 10px 16px; padding-top: calc(10px + var(--safe-top)); gap: 12px; }
   #shuffle-btn span { display: none; }
-  #content { padding: 16px; padding-bottom: 280px; }
-  
+  #content { padding: 16px; padding-bottom: 160px; }
   .track-header { display: none; }
-  
-  .track {
-    grid-template-columns: 30px 1fr;
-    padding: 14px 8px;
-  }
+  .track { grid-template-columns: 30px 1fr; padding: 14px 8px; }
   .track-actions { display: none; }
-  
-  #player { padding: 10px; padding-bottom: calc(10px + var(--safe-bottom)); }
-  #iframe-container { height: 150px; }
-  .controls { gap: 16px; }
+  #player { padding: 16px; padding-bottom: calc(16px + var(--safe-bottom)); }
+  .controls { gap: 32px; }
 }
 </style>
 </head>
 <body>
+<div id="loading">Загрузка...</div>
 <div id="sidebar">
   <div class="sidebar-header">
     <div class="logo">
@@ -227,10 +200,7 @@ iframe{width:100%;height:100%;border:none;}
         <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
       </button>
     </div>
-    
-    <div id="iframe-container">
-      <iframe id="sc-widget" src="https://w.soundcloud.com/player/?url=https%3A//api.soundcloud.com/tracks/293&color=%23fa2d48&auto_play=false" allow="autoplay"></iframe>
-    </div>
+    <audio id="audio" preload="none"></audio>
   </div>
 </div>
 
@@ -240,28 +210,18 @@ iframe{width:100%;height:100%;border:none;}
 
 <script>
 const $=s=>document.querySelector(s);
-const state={tracks:[], currentView:'likes', currentPlaylistId:null, qi:-1, shuffle:false, isSearch:false, isPlaying:false};
+const audio = $('#audio');
+const state={tracks:[], currentView:'likes', currentPlaylistId:null, qi:-1, shuffle:false, isSearch:false};
 const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await r.text());return r.json()}
 
 function toggleSidebar() { $('#sidebar').classList.toggle('open'); }
 function closeMobileSidebar() { if(window.innerWidth <= 768) $('#sidebar').classList.remove('open'); }
 
-let widget;
-window.onload = function() {
-    try {
-        widget = SC.Widget(document.getElementById('sc-widget'));
-        widget.bind(SC.Widget.Events.FINISH, function() { nextTrack(); });
-        widget.bind(SC.Widget.Events.PLAY, function() {
-            state.isPlaying = true;
-            $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
-        });
-        widget.bind(SC.Widget.Events.PAUSE, function() {
-            state.isPlaying = false;
-            $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-        });
-    } catch(e) {}
-};
+// Слушатели для нативного аудио
+audio.onended = () => { nextTrack(); };
+audio.onplay = () => { $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>'; };
+audio.onpause = () => { $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'; };
 
 async function loadPlaylists(){
   const pls = await api('/api/playlists');
@@ -325,14 +285,24 @@ function playFrom(idx){
   state.qi = idx;
   const t = state.tracks[idx];
   render();
-  if (t.url && t.url.includes('soundcloud.com') && widget) {
-    widget.load(t.url, { auto_play: true, color: '#fa2d48', hide_related: true, show_comments: false });
-  }
+  
+  $('#loading').style.display = 'block';
+  audio.src = '/api/stream/' + t.id;
+  audio.play().then(() => {
+    $('#loading').style.display = 'none';
+  }).catch(e => {
+    console.error("Play failed:", e);
+    $('#loading').style.display = 'none';
+    alert("Ошибка воспроизведения. Возможно, трек недоступен.");
+  });
 }
 
 function nextTrack(){ if(state.qi + 1 < state.tracks.length) playFrom(state.qi + 1); }
 function prevTrack(){ if(state.qi - 1 >= 0) playFrom(state.qi - 1); }
-function togglePlay(){ if(widget) widget.toggle(); }
+function togglePlay(){ 
+  if(audio.paused) audio.play(); 
+  else audio.pause(); 
+}
 
 function toggleShuffle(){
   state.shuffle = !state.shuffle;
@@ -547,6 +517,26 @@ def sc_search(q, job):
         results.append({"id": tid, "title": e.get("title"), "artist": get_artist_from_data(e), "url": t_url})
     return results
 
+STREAM_CACHE = {}
+def resolve_stream(t):
+    if t["id"] in STREAM_CACHE and STREAM_CACHE[t["id"]][1] > time.time():
+        return STREAM_CACHE[t["id"]][0]
+        
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True}) as y:
+        info = y.extract_info(t["url"], download=False)
+        if not info: return None
+        
+        direct = info.get("url")
+        if not direct:
+            fmts = [f for f in (info.get("formats") or []) if f.get("url") and f.get("acodec") not in (None, "none")]
+            if fmts:
+                fmts.sort(key=lambda f: f.get("abr") or 0, reverse=True)
+                direct = fmts[0]["url"]
+                
+        if direct:
+            STREAM_CACHE[t["id"]] = (direct, time.time() + 3600)
+        return direct
+
 @app.route("/api/tracks")
 def api_tracks():
     c = db()
@@ -600,6 +590,40 @@ def api_import_sc():
 def api_job(jid):
     j = JOBS.get(jid)
     return jsonify(j.as_dict() if j else {})
+
+@app.route("/api/stream/<int:tid>")
+def api_stream(tid):
+    c = db()
+    r = c.execute("SELECT * FROM tracks WHERE id=?", (tid,)).fetchone()
+    if not r: abort(404)
+    t = dict(r)
+    
+    if t.get("local_path") and os.path.exists(t["local_path"]):
+        return send_file(t["local_path"], conditional=True)
+
+    try:
+        direct = resolve_stream(t)
+        if not direct: abort(502, "Cannot extract stream")
+        
+        rng = request.headers.get("Range")
+        h = {"User-Agent": "Mozilla/5.0"}
+        if rng: h["Range"] = rng
+        
+        up = requests.get(direct, headers=h, stream=True, timeout=20)
+        
+        def gen():
+            for ch in up.iter_content(65536):
+                if ch: yield ch
+                
+        hdr = {"Content-Type": up.headers.get("Content-Type", "audio/mpeg"),
+               "Accept-Ranges": "bytes"}
+        for k in ("Content-Length", "Content-Range"):
+            if k in up.headers: hdr[k] = up.headers[k]
+            
+        return Response(stream_with_context(gen()), status=up.status_code, headers=hdr)
+    except Exception as e:
+        print(f"STREAM ERROR: {e}")
+        abort(500, "Stream error")
 
 @app.route("/")
 def index(): return INDEX_HTML
