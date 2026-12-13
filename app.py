@@ -15,6 +15,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <title>SCPlayer</title>
 <link rel="manifest" href="/manifest.json">
+<!-- Подключаем официальный API SoundCloud -->
+<script src="https://w.soundcloud.com/player/api.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 :root{
@@ -24,7 +26,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   --line:#2c2c2e;
   --fg:#ffffff;
   --dim:#8e8e93;
-  --acc:#fa2d48; /* Apple Music Red */
+  --acc:#fa2d48;
   --hover:#2c2c2e;
 }
 body{
@@ -32,7 +34,6 @@ body{
   font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
   height:100dvh;display:flex;overflow:hidden;
 }
-/* Sidebar */
 #sidebar{
   width:260px;background:var(--sidebar);border-right:1px solid var(--line);
   display:flex;flex-direction:column;flex-shrink:0;
@@ -54,7 +55,6 @@ body{
 .nav-item.active svg{fill:var(--acc);}
 .nav-item svg{fill:var(--dim);width:18px;height:18px;}
 
-/* Main Content */
 #main{flex:1;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);}
 #header{
   padding:16px 24px;display:flex;align-items:center;gap:16px;
@@ -79,7 +79,7 @@ body{
 #shuffle-btn:hover{background:#2c2c2e;}
 #shuffle-btn.active{color:var(--acc);}
 
-#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:220px;}
+#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:280px;}
 .track-list{display:flex;flex-direction:column;width:100%;}
 .track-header{
   display:grid;grid-template-columns:40px 1fr 120px;gap:16px;
@@ -112,7 +112,18 @@ body{
   padding-bottom:calc(12px + env(safe-area-inset-bottom));
   display:flex;justify-content:center;
 }
-.player-inner{width:100%;max-width:800px;display:flex;flex-direction:column;gap:8px;}
+.player-inner{width:100%;max-width:800px;display:flex;flex-direction:column;gap:10px;}
+
+/* Кастомные кнопки управления */
+.controls{display:flex;justify-content:center;align-items:center;gap:24px;}
+.control-btn{
+  background:none;border:none;color:var(--fg);cursor:pointer;
+  display:flex;align-items:center;justify-content:center;transition:color 0.2s;
+}
+.control-btn:hover{color:var(--acc);}
+.control-btn svg{width:28px;height:28px;fill:currentColor;}
+.control-btn.play-btn svg{width:36px;height:36px;}
+
 #iframe-container{
   border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.5);
   height:166px;background:#000;
@@ -143,7 +154,7 @@ iframe{width:100%;height:100%;border:none;}
 .btn-ghost{background:none;border:none;color:var(--fg);padding:10px 20px;font-size:15px;font-weight:600;cursor:pointer;}
 .btn-ghost:hover{color:var(--dim);}
 .empty{padding:60px;text-align:center;color:var(--dim);font-size:15px;}
-/* Scrollbar */
+
 ::-webkit-scrollbar{width:8px;}
 ::-webkit-scrollbar-track{background:transparent;}
 ::-webkit-scrollbar-thumb{background:#3a3a3c;border-radius:4px;}
@@ -161,14 +172,12 @@ iframe{width:100%;height:100%;border:none;}
       <svg viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
       Мои лайки
     </div>
-    
     <div class="nav-title">Плейлисты</div>
     <div id="playlists"></div>
     <div class="nav-item" onclick="createPlaylist()">
       <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
       Создать плейлист
     </div>
-
     <div class="nav-title">Настройки</div>
     <div class="nav-item" onclick="importModal()">
       <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
@@ -195,6 +204,19 @@ iframe{width:100%;height:100%;border:none;}
 
 <div id="player">
   <div class="player-inner">
+    <!-- Новые кнопки управления -->
+    <div class="controls">
+      <button class="control-btn" onclick="prevTrack()">
+        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+      </button>
+      <button class="control-btn play-btn" onclick="togglePlay()" id="play-icon">
+        <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+      </button>
+      <button class="control-btn" onclick="nextTrack()">
+        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+    </div>
+    
     <div id="iframe-container">
       <iframe id="sc-widget" allow="autoplay"></iframe>
     </div>
@@ -207,9 +229,30 @@ iframe{width:100%;height:100%;border:none;}
 
 <script>
 const $=s=>document.querySelector(s);
-const state={tracks:[], currentView:'likes', currentPlaylistId:null, qi:-1, shuffle:false, isSearch:false};
+const state={tracks:[], currentView:'likes', currentPlaylistId:null, qi:-1, shuffle:false, isSearch:false, isPlaying:false};
 const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await r.text());return r.json()}
+
+// Инициализация виджета
+let widget;
+window.onload = function() {
+    widget = SC.Widget(document.getElementById('sc-widget'));
+    
+    // Слушаем событие окончания трека
+    widget.bind(SC.Widget.Events.FINISH, function() {
+        nextTrack(); // Включаем следующий
+    });
+    
+    // Слушаем плей/паузу для обновления иконки
+    widget.bind(SC.Widget.Events.PLAY, function() {
+        state.isPlaying = true;
+        $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+    });
+    widget.bind(SC.Widget.Events.PAUSE, function() {
+        state.isPlaying = false;
+        $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+    });
+};
 
 async function loadPlaylists(){
   const pls = await api('/api/playlists');
@@ -284,8 +327,34 @@ function playFrom(idx){
   render();
   
   if (t.url && t.url.includes('soundcloud.com')) {
-    const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23fa2d48&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
-    $('#sc-widget').src = widgetUrl;
+    // Вместо замены src, используем API виджета
+    widget.load(t.url, {
+      auto_play: true,
+      color: '#fa2d48',
+      hide_related: true,
+      show_comments: false,
+      show_user: true,
+      show_reposts: false,
+      show_teaser: false
+    });
+  }
+}
+
+function nextTrack(){
+  if(state.qi + 1 < state.tracks.length) {
+    playFrom(state.qi + 1);
+  }
+}
+
+function prevTrack(){
+  if(state.qi - 1 >= 0) {
+    playFrom(state.qi - 1);
+  }
+}
+
+function togglePlay(){
+  if(widget) {
+    widget.toggle();
   }
 }
 
@@ -296,6 +365,7 @@ function toggleShuffle(){
     btn.classList.add('active');
     // Перемешиваем текущий список
     state.tracks.sort(() => Math.random() - 0.5);
+    state.qi = -1; // Сбрасываем текущий индекс, чтобы не играло старое
     render();
   } else {
     btn.classList.remove('active');
@@ -377,7 +447,6 @@ async function addTrackMenu(idx) {
   const p = pls[Number(choice)-1];
   if(p) {
     await api(`/api/playlists/${p.id}/add`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({track: t})});
-    // микро-анимация успеха
     const btn = document.querySelectorAll('.track')[idx].querySelector('.icon-btn');
     btn.style.color = '#34c759';
     setTimeout(()=>btn.style.color='', 1000);
@@ -583,7 +652,7 @@ def sw(): return Response("self.addEventListener('fetch',()=>{});", mimetype="ap
 @app.route("/icon-192.png")
 def icon192():
     from PIL import Image, ImageDraw
-    img = Image.new("RGB", (192, 192), (250, 45, 72)) # Apple Music Red
+    img = Image.new("RGB", (192, 192), (250, 45, 72))
     ImageDraw.Draw(img).text((60, 80), "SC", fill="white")
     buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
     return send_file(buf, mimetype="image/png")
