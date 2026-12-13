@@ -1,6 +1,6 @@
 import os, re, json, time, uuid, threading, sqlite3, hashlib, io
 from flask import Flask, request, jsonify, send_file, Response, abort
-import requests, yt_dlp
+import yt_dlp
 
 app = Flask(__name__)
 DB = os.environ.get("SCPLAYER_DB", "/app/library.db")
@@ -17,75 +17,188 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <link rel="manifest" href="/manifest.json">
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-:root{--bg:#0e0e11;--panel:#17171c;--line:#26262e;--fg:#e8e8ee;--dim:#8b8b98;--acc:#ff5500;--hover:#202028}
-body{background:var(--bg);color:var(--fg);font:14px/1.4 -apple-system,"Segoe UI",Roboto,sans-serif;height:100dvh;display:flex;overflow:hidden;padding-bottom:180px}
-#sidebar{width:240px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;flex-shrink:0}
-.logo{padding:20px;font-size:20px;font-weight:800;color:var(--acc);border-bottom:1px solid var(--line);letter-spacing:1px}
-.nav{padding:10px;overflow-y:auto;flex:1}
-.nav-item{padding:10px 12px;border-radius:8px;cursor:pointer;color:var(--dim);display:flex;align-items:center;gap:10px;margin-bottom:4px;transition:0.2s}
-.nav-item:hover,.nav-item.active{background:var(--hover);color:var(--fg)}
-.nav-item.active{font-weight:600;color:var(--acc)}
-.nav-title{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--dim);margin:15px 12px 5px;font-weight:700}
-#main{flex:1;display:flex;flex-direction:column;overflow:hidden}
-#header{padding:15px 20px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:15px;background:var(--bg)}
-#search{flex:1;padding:12px 16px;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:24px;font-size:15px;outline:none;transition:0.2s}
-#search:focus{border-color:var(--acc)}
-.btn{background:var(--acc);color:#fff;border:none;padding:10px 20px;border-radius:24px;font-size:14px;font-weight:600;cursor:pointer;transition:0.2s}
-.btn:hover{filter:brightness(1.1)}
-.btn-ghost{background:var(--panel);border:1px solid var(--line);color:var(--fg)}
-.btn-ghost:hover{background:var(--hover)}
-#content{flex:1;overflow-y:auto;padding:20px}
-.track-list{display:flex;flex-direction:column}
-.track{display:grid;grid-template-columns:40px 1fr 100px 60px;align-items:center;gap:15px;padding:10px 15px;border-radius:8px;cursor:pointer;transition:0.2s;border-bottom:1px solid transparent}
-.track:hover{background:var(--hover)}
-.track.playing{background:rgba(255,85,0,0.1);border-bottom:1px solid var(--line)}
-.track-idx{color:var(--dim);text-align:right;font-size:13px}
-.track.playing .track-idx{color:var(--acc);font-weight:bold}
-.track-info{overflow:hidden}
-.track-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px}
-.track-artist{color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.track-actions{display:flex;justify-content:flex-end;gap:10px;opacity:0;transition:0.2s}
-.track:hover .track-actions{opacity:1}
-.icon-btn{background:none;border:none;color:var(--dim);cursor:pointer;font-size:16px;padding:5px}
-.icon-btn:hover{color:var(--acc)}
-#player{position:fixed;bottom:0;left:0;right:0;background:var(--panel);border-top:1px solid var(--line);z-index:100;display:flex;justify-content:center;padding:10px}
-iframe{width:100%;max-width:800px;height:166px;border:none;border-radius:12px;box-shadow:0 4px 20px rgba(0,0,0,0.5)}
-#modal{position:fixed;inset:0;background:rgba(0,0,0,0.7);backdrop-filter:blur(5px);display:none;align-items:center;justify-content:center;z-index:200}
-.modal-content{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:25px;width:100%;max-width:400px}
-.modal-content h3{margin-bottom:15px;font-size:18px}
-.input-group{margin-bottom:15px}
-.input-group label{display:block;font-size:12px;color:var(--dim);margin-bottom:5px}
-.input-group input,.input-group textarea{width:100%;padding:12px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;font-family:inherit;font-size:14px}
-.input-group textarea{height:100px;resize:none}
-.modal-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:20px}
-.empty{padding:50px;text-align:center;color:var(--dim)}
+:root{
+  --bg:#000000;
+  --sidebar:#1c1c1e;
+  --player-bg:rgba(28,28,30,0.85);
+  --line:#2c2c2e;
+  --fg:#ffffff;
+  --dim:#8e8e93;
+  --acc:#fa2d48; /* Apple Music Red */
+  --hover:#2c2c2e;
+}
+body{
+  background:var(--bg);color:var(--fg);
+  font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  height:100dvh;display:flex;overflow:hidden;
+}
+/* Sidebar */
+#sidebar{
+  width:260px;background:var(--sidebar);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;flex-shrink:0;
+}
+.logo{
+  padding:24px 20px;font-size:22px;font-weight:700;color:var(--fg);
+  letter-spacing:-0.5px;display:flex;align-items:center;gap:8px;
+}
+.logo svg{fill:var(--acc);width:24px;height:24px;}
+.nav{padding:0 12px;overflow-y:auto;flex:1;}
+.nav-title{font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:var(--dim);margin:24px 12px 8px;font-weight:600;}
+.nav-item{
+  padding:8px 12px;border-radius:8px;cursor:pointer;color:var(--fg);
+  display:flex;align-items:center;gap:10px;margin-bottom:2px;font-weight:500;
+  transition:background 0.2s;
+}
+.nav-item:hover{background:var(--hover);}
+.nav-item.active{color:var(--acc);}
+.nav-item.active svg{fill:var(--acc);}
+.nav-item svg{fill:var(--dim);width:18px;height:18px;}
+
+/* Main Content */
+#main{flex:1;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);}
+#header{
+  padding:16px 24px;display:flex;align-items:center;gap:16px;
+  background:rgba(0,0,0,0.8);backdrop-filter:blur(20px);z-index:10;
+  border-bottom:1px solid var(--line);
+}
+.search-wrapper{flex:1;position:relative;max-width:600px;}
+.search-wrapper svg{
+  position:absolute;left:12px;top:50%;transform:translateY(-50%);
+  fill:var(--dim);width:16px;height:16px;
+}
+#search{
+  width:100%;padding:10px 12px 10px 36px;background:#1c1c1e;color:var(--fg);
+  border:none;border-radius:8px;font-size:15px;outline:none;transition:0.2s;
+}
+#search:focus{background:#2c2c2e;box-shadow:0 0 0 2px rgba(250,45,72,0.3);}
+#shuffle-btn{
+  background:#1c1c1e;color:var(--fg);border:none;padding:10px 16px;
+  border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;
+  display:flex;align-items:center;gap:6px;transition:0.2s;
+}
+#shuffle-btn:hover{background:#2c2c2e;}
+#shuffle-btn.active{color:var(--acc);}
+
+#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:220px;}
+.track-list{display:flex;flex-direction:column;width:100%;}
+.track-header{
+  display:grid;grid-template-columns:40px 1fr 120px;gap:16px;
+  padding:0 16px 8px;border-bottom:1px solid var(--line);
+  font-size:12px;color:var(--dim);font-weight:600;text-transform:uppercase;
+  letter-spacing:0.5px;
+}
+.track{
+  display:grid;grid-template-columns:40px 1fr 120px;gap:16px;align-items:center;
+  padding:10px 16px;border-radius:8px;cursor:pointer;transition:background 0.15s;
+}
+.track:hover{background:var(--hover);}
+.track.playing .track-title{color:var(--acc);}
+.track.playing .track-idx{color:var(--acc);}
+.track-idx{color:var(--dim);text-align:right;font-size:14px;}
+.track-info{overflow:hidden;}
+.track-title{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px;}
+.track-artist{color:var(--dim);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;}
+.track-actions{display:flex;justify-content:flex-end;gap:12px;opacity:0;transition:opacity 0.2s;}
+.track:hover .track-actions{opacity:1;}
+.icon-btn{background:none;border:none;color:var(--dim);cursor:pointer;padding:4px;display:flex;align-items:center;justify-content:center;}
+.icon-btn:hover{color:var(--fg);}
+.icon-btn svg{fill:currentColor;width:20px;height:20px;}
+
+/* Player */
+#player{
+  position:fixed;bottom:0;left:0;right:0;z-index:100;
+  background:var(--player-bg);backdrop-filter:blur(30px);-webkit-backdrop-filter:blur(30px);
+  border-top:1px solid var(--line);padding:12px 24px;
+  padding-bottom:calc(12px + env(safe-area-inset-bottom));
+  display:flex;justify-content:center;
+}
+.player-inner{width:100%;max-width:800px;display:flex;flex-direction:column;gap:8px;}
+#iframe-container{
+  border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.5);
+  height:166px;background:#000;
+}
+iframe{width:100%;height:100%;border:none;}
+
+/* Modal */
+#modal{
+  position:fixed;inset:0;background:rgba(0,0,0,0.6);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  display:none;align-items:center;justify-content:center;z-index:200;padding:20px;
+}
+.modal-content{
+  background:#1c1c1e;border-radius:16px;padding:24px;width:100%;max-width:400px;
+  box-shadow:0 20px 40px rgba(0,0,0,0.4);
+}
+.modal-content h3{margin-bottom:16px;font-size:20px;font-weight:600;}
+.input-group{margin-bottom:16px;}
+.input-group label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px;font-weight:500;}
+.input-group input{
+  width:100%;padding:12px;background:#000;color:var(--fg);
+  border:1px solid var(--line);border-radius:8px;font-size:15px;outline:none;
+}
+.input-group input:focus{border-color:var(--acc);}
+.modal-actions{display:flex;gap:12px;justify-content:flex-end;margin-top:24px;}
+.btn{background:var(--acc);color:#fff;border:none;padding:10px 20px;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;}
+.btn:hover{background:#e62942;}
+.btn-ghost{background:none;border:none;color:var(--fg);padding:10px 20px;font-size:15px;font-weight:600;cursor:pointer;}
+.btn-ghost:hover{color:var(--dim);}
+.empty{padding:60px;text-align:center;color:var(--dim);font-size:15px;}
+/* Scrollbar */
+::-webkit-scrollbar{width:8px;}
+::-webkit-scrollbar-track{background:transparent;}
+::-webkit-scrollbar-thumb{background:#3a3a3c;border-radius:4px;}
+::-webkit-scrollbar-thumb:hover{background:#48484a;}
 </style>
 </head>
 <body>
 <div id="sidebar">
-  <div class="logo">SCPlayer</div>
+  <div class="logo">
+    <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/></svg>
+    SCPlayer
+  </div>
   <div class="nav" id="nav">
-    <div class="nav-item active" data-view="likes">❤️ Мои лайки</div>
+    <div class="nav-item active" data-view="likes" onclick="loadLikes()">
+      <svg viewBox="0 0 24 24"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+      Мои лайки
+    </div>
+    
     <div class="nav-title">Плейлисты</div>
     <div id="playlists"></div>
-    <div class="nav-item" onclick="createPlaylist()" style="color:var(--acc)">+ Создать плейлист</div>
-    <div class="nav-title">Система</div>
-    <div class="nav-item" onclick="importModal()">📥 Импорт лайков</div>
+    <div class="nav-item" onclick="createPlaylist()">
+      <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+      Создать плейлист
+    </div>
+
+    <div class="nav-title">Настройки</div>
+    <div class="nav-item" onclick="importModal()">
+      <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+      Импорт лайков
+    </div>
   </div>
 </div>
 
 <div id="main">
   <div id="header">
-    <input id="search" placeholder="Поиск треков (SoundCloud)..." autocomplete="off">
-    <button class="btn btn-ghost" id="shuffle-btn" onclick="toggleShuffle()">🔀 Рандом: Выкл</button>
+    <div class="search-wrapper">
+      <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+      <input id="search" placeholder="Поиск в SoundCloud..." autocomplete="off">
+    </div>
+    <button id="shuffle-btn" onclick="toggleShuffle()">
+      <svg viewBox="0 0 24 24" style="width:18px;height:18px;fill:currentColor"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
+      Рандом
+    </button>
   </div>
   <div id="content">
-    <div class="track-list" id="list"></div>
+    <div id="list-container"></div>
   </div>
 </div>
 
 <div id="player">
-  <iframe id="sc-widget" allow="autoplay"></iframe>
+  <div class="player-inner">
+    <div id="iframe-container">
+      <iframe id="sc-widget" allow="autoplay"></iframe>
+    </div>
+  </div>
 </div>
 
 <div id="modal">
@@ -102,7 +215,8 @@ async function loadPlaylists(){
   const pls = await api('/api/playlists');
   $('#playlists').innerHTML = pls.map(p=>`
     <div class="nav-item" data-view="playlist" data-id="${p.id}" onclick="loadPlaylist(${p.id})">
-      🎵 ${esc(p.name)}
+      <svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
+      ${esc(p.name)}
     </div>
   `).join('');
 }
@@ -111,6 +225,7 @@ async function loadLikes(){
   state.currentView = 'likes';
   state.isSearch = false;
   setActiveNav('likes');
+  $('#list-container').innerHTML='<div class="empty">Загрузка...</div>';
   state.tracks = await api('/api/tracks');
   render();
 }
@@ -120,6 +235,7 @@ async function loadPlaylist(id){
   state.currentPlaylistId = id;
   state.isSearch = false;
   setActiveNav('playlist', id);
+  $('#list-container').innerHTML='<div class="empty">Загрузка...</div>';
   state.tracks = await api('/api/playlists/'+id);
   render();
 }
@@ -134,21 +250,32 @@ function setActiveNav(view, id=null){
 }
 
 function render(){
-  const l=$('#list');
-  if(!state.tracks.length){l.innerHTML='<div class="empty">Пусто. Загрузи лайки или найди новые треки.</div>';return}
+  const l=$('#list-container');
+  if(!state.tracks.length){l.innerHTML='<div class="empty">Тут пока пусто</div>';return}
   
-  l.innerHTML=state.tracks.map((t,i)=>`
+  let html = `<div class="track-list">
+    <div class="track-header">
+      <div style="text-align:center">#</div>
+      <div>Название</div>
+      <div style="text-align:right">Действия</div>
+    </div>`;
+    
+  html += state.tracks.map((t,i)=>`
     <div class="track ${state.qi===i?'playing':''}" onclick="playFrom(${i})">
-      <div class="track-idx">${state.qi===i?'▶':i+1}</div>
+      <div class="track-idx">${state.qi===i?'<svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:var(--acc)"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>':i+1}</div>
       <div class="track-info">
         <div class="track-title">${esc(t.title)}</div>
         <div class="track-artist">${esc(t.artist||'Неизвестен')}</div>
       </div>
-      <div style="color:var(--dim);font-size:12px">${state.isSearch?'Найдено':'В библиотеке'}</div>
       <div class="track-actions">
-        <button class="icon-btn" onclick="event.stopPropagation(); addTrackMenu(${i})" title="Добавить в плейлист">➕</button>
+        <button class="icon-btn" onclick="event.stopPropagation(); addTrackMenu(${i})" title="Добавить в плейлист">
+          <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+        </button>
       </div>
     </div>`).join('');
+    
+  html += `</div>`;
+  l.innerHTML = html;
 }
 
 function playFrom(idx){
@@ -157,24 +284,27 @@ function playFrom(idx){
   render();
   
   if (t.url && t.url.includes('soundcloud.com')) {
-    const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23ff5500&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
+    const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23fa2d48&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
     $('#sc-widget').src = widgetUrl;
-  }
-}
-
-function nextTrack(){
-  if(state.qi + 1 < state.tracks.length) {
-    playFrom(state.qi + 1);
   }
 }
 
 function toggleShuffle(){
   state.shuffle = !state.shuffle;
-  $('#shuffle-btn').textContent = state.shuffle ? '🔀 Рандом: Вкл' : '🔀 Рандом: Выкл';
-  $('#shuffle-btn').style.color = state.shuffle ? 'var(--acc)' : 'var(--fg)';
+  const btn = $('#shuffle-btn');
+  if(state.shuffle) {
+    btn.classList.add('active');
+    // Перемешиваем текущий список
+    state.tracks.sort(() => Math.random() - 0.5);
+    render();
+  } else {
+    btn.classList.remove('active');
+    if(state.currentView === 'likes') loadLikes();
+    else if(state.currentView === 'playlist') loadPlaylist(state.currentPlaylistId);
+  }
 }
 
-// Поиск новых треков
+// Поиск
 let st;$('#search').oninput=e=>{
   clearTimeout(st);
   st=setTimeout(async ()=>{
@@ -183,9 +313,13 @@ let st;$('#search').oninput=e=>{
     
     state.isSearch = true;
     setActiveNav(null);
-    $('#list').innerHTML='<div class="empty">Ищу в SoundCloud...</div>';
-    state.tracks = await api('/api/search?q='+encodeURIComponent(q));
-    render();
+    $('#list-container').innerHTML='<div class="empty">Поиск...</div>';
+    try {
+      state.tracks = await api('/api/search?q='+encodeURIComponent(q));
+      render();
+    } catch(e) {
+      $('#list-container').innerHTML='<div class="empty">Ничего не найдено</div>';
+    }
   }, 500);
 };
 
@@ -193,25 +327,31 @@ let st;$('#search').oninput=e=>{
 function closeModal(){$('#modal').style.display='none'}
 function importModal(){
   $('#modal-box').innerHTML = `
-    <h3>Импорт лайков</h3>
-    <div class="input-group"><label>Ссылка на профиль</label><input id="sc-url" value="https://soundcloud.com/cekcyaji/likes"></div>
-    <div class="input-group"><label>Cookies (для доступа)</label><textarea id="sc-ck" placeholder="Вставь текст из файла cookies.txt..."></textarea></div>
-    <div class="modal-actions"><button class="btn btn-ghost" onclick="closeModal()">Отмена</button><button class="btn" onclick="startImport()">Импорт</button></div>
+    <h3>Импорт из SoundCloud</h3>
+    <div class="input-group">
+      <label>Твой ник (или ссылка на профиль)</label>
+      <input id="sc-user" value="cekcyaji" placeholder="например: cekcyaji">
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" onclick="closeModal()">Отмена</button>
+      <button class="btn" onclick="startImport()">Загрузить</button>
+    </div>
   `;
   $('#modal').style.display='flex';
 }
 
 async function startImport(){
-  const url=$('#sc-url').value, cookies=$('#sc-ck').value;
+  const user=$('#sc-user').value.trim();
+  if(!user) return;
   closeModal();
-  $('#list').innerHTML='<div class="empty">Импортирую лайки... Это может занять до минуты.</div>';
+  $('#list-container').innerHTML='<div class="empty">Загружаю лайки... Это займет пару секунд.</div>';
   try {
-    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
-    // Ждем завершения
+    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user})});
     const check = setInterval(async ()=>{
       const j = await api('/api/jobs/'+job);
       if(j.status==='done'||j.status==='error'){
         clearInterval(check);
+        if(j.status==='error') alert('Ошибка: '+j.logs[0]);
         loadLikes();
       }
     }, 1000);
@@ -228,7 +368,7 @@ async function createPlaylist(){
 async function addTrackMenu(idx) {
   const t = state.tracks[idx];
   const pls = await api('/api/playlists');
-  if(!pls.length) return alert('Сначала создай плейлист!');
+  if(!pls.length) return alert('Сначала создай плейлист в меню слева!');
   
   const opts = pls.map((p,i)=>`${i+1}. ${p.name}`).join('\n');
   const choice = prompt(`В какой плейлист добавить?\n\n${opts}`);
@@ -237,11 +377,13 @@ async function addTrackMenu(idx) {
   const p = pls[Number(choice)-1];
   if(p) {
     await api(`/api/playlists/${p.id}/add`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({track: t})});
-    alert('Добавлено в ' + p.name);
+    // микро-анимация успеха
+    const btn = document.querySelectorAll('.track')[idx].querySelector('.icon-btn');
+    btn.style.color = '#34c759';
+    setTimeout(()=>btn.style.color='', 1000);
   }
 }
 
-// Инициализация
 loadPlaylists();
 loadLikes();
 </script>
@@ -251,7 +393,7 @@ loadLikes();
 
 MANIFEST = {
     "name": "SCPlayer", "short_name": "SCPlayer", "start_url": "/",
-    "display": "standalone", "background_color": "#0e0e11", "theme_color": "#ff5500",
+    "display": "standalone", "background_color": "#000000", "theme_color": "#fa2d48",
     "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}],
 }
 
@@ -298,7 +440,7 @@ def upsert(t):
 
 JOBS = {}
 class Job:
-    def __init__(self, kind):
+    def __init__(self):
         self.id = uuid.uuid4().hex[:10]
         self.status = "running"
         self.logs = []
@@ -317,66 +459,39 @@ def spawn(job, fn, *a, **kw):
     threading.Thread(target=run, daemon=True).start()
     return job
 
-def sc_import(url, cookies_text, job):
-    m = re.search(r'soundcloud\.com/([^/]+)', url)
-    if not m: raise RuntimeError("Неверная ссылка")
-    user = m.group(1)
+def sc_import(user, job):
+    job.log(f"Загружаю лайки для {user}...")
+    url = f"https://soundcloud.com/{user}/likes"
     
-    headers = {"User-Agent": "Mozilla/5.0"}
-    oauth_token = None
+    opts = {
+        "quiet": True, 
+        "no_warnings": True, 
+        "skip_download": True,
+        "extract_flat": "in_playlist", 
+        "ignoreerrors": True
+    }
     
-    if cookies_text:
-        for line in cookies_text.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 7:
-                if parts[5] == "oauth_token":
-                    oauth_token = parts[6]
-                headers["Cookie"] = headers.get("Cookie", "") + f"{parts[5]}={parts[6]}; "
-                
-    if not oauth_token:
-        raise RuntimeError("Не найден oauth_token в куки!")
-
-    job.log("Получаю ключ SoundCloud...")
-    html = requests.get("https://soundcloud.com/", headers=headers, timeout=10).text
-    scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
-    client_id = None
-    for script in reversed(scripts):
-        js = requests.get(script, timeout=10).text
-        cm = re.search(r'client_id:"([a-zA-Z0-9]{32})"', js)
-        if cm: client_id = cm.group(1); break
-    if not client_id: raise RuntimeError("Ошибка получения client_id")
-
-    job.log("Загружаю треки через API...")
-    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200&linked_partitioning=1"
-    headers["Authorization"] = f"OAuth {oauth_token}"
+    with yt_dlp.YoutubeDL(opts) as y:
+        info = y.extract_info(url, download=False)
+        
+    entries = [e for e in (info.get("entries") or []) if e]
+    job.log(f"Найдено {len(entries)} треков.")
     
-    all_tracks = []
-    while api_url:
-        r = requests.get(api_url, headers=headers, timeout=15)
-        if r.status_code != 200: raise RuntimeError(f"Ошибка API ({r.status_code})")
-        data = r.json()
-        all_tracks.extend(data.get("collection", []))
-        api_url = data.get("next_href")
-        time.sleep(0.5)
-
-    job.log(f"Найдено {len(all_tracks)} треков. Сохраняю...")
-
-    for item in all_tracks:
-        track = item.get("track") or item
-        if not track or track.get("kind") != "track": continue
-        permalink = track.get("permalink_url")
-        if not permalink or not permalink.startswith("https://soundcloud.com/"): continue
-
-        upsert({
-            "source": "soundcloud",
-            "source_id": track.get("id"),
-            "title": track.get("title", "Untitled"),
-            "artist": track.get("user", {}).get("username"),
-            "genre": track.get("genre"),
-            "duration": track.get("duration", 0) / 1000.0,
-            "url": permalink,
-        })
-    job.log("готово")
+    added = 0
+    for e in entries:
+        try:
+            tid = upsert({
+                "source": "soundcloud",
+                "source_id": e.get("id") or e.get("url"),
+                "title": e.get("title", "Untitled"),
+                "artist": e.get("uploader") or e.get("artist"),
+                "url": e.get("webpage_url") or e.get("url"),
+            })
+            if tid: added += 1
+        except Exception:
+            pass
+            
+    job.log(f"Успешно сохранено {added} треков.")
 
 def sc_search(q, job):
     job.log(f"Поиск: {q}")
@@ -438,7 +553,7 @@ def api_playlist_add(pid):
 @app.route("/api/search")
 def api_search():
     q = request.args.get("q")
-    job = Job("search")
+    job = Job()
     try:
         res = sc_search(q, job)
         return jsonify(res)
@@ -448,7 +563,7 @@ def api_search():
 @app.route("/api/import/sc", methods=["POST"])
 def api_import_sc():
     b = request.json or {}
-    j = spawn(Job("sc"), sc_import, b.get("url"), b.get("cookies"))
+    j = spawn(Job(), sc_import, b.get("user"))
     return jsonify({"job": j.id})
 
 @app.route("/api/jobs/<jid>")
@@ -468,7 +583,7 @@ def sw(): return Response("self.addEventListener('fetch',()=>{});", mimetype="ap
 @app.route("/icon-192.png")
 def icon192():
     from PIL import Image, ImageDraw
-    img = Image.new("RGB", (192, 192), (255, 85, 0))
+    img = Image.new("RGB", (192, 192), (250, 45, 72)) # Apple Music Red
     ImageDraw.Draw(img).text((60, 80), "SC", fill="white")
     buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
     return send_file(buf, mimetype="image/png")
