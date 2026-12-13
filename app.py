@@ -8,6 +8,127 @@ CACHE = "/app/cache"
 os.makedirs(CACHE, exist_ok=True)
 _local = threading.local()
 
+INDEX_HTML = r"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>SCPlayer</title>
+<link rel="manifest" href="/manifest.json">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+:root{--bg:#0e0e11;--panel:#17171c;--line:#26262e;--fg:#e8e8ee;--dim:#8b8b98;--acc:#ff5500}
+body{background:var(--bg);color:var(--fg);font:15px/1.4 sans-serif;height:100dvh;display:flex;flex-direction:column}
+#top{padding:10px;background:var(--panel);border-bottom:1px solid var(--line)}
+#search{width:100%;padding:10px;background:#0b0b0e;color:var(--fg);border:1px solid var(--line);border-radius:10px;font-size:16px}
+#list{flex:1;overflow-y:auto}
+.row{display:grid;grid-template-columns:36px 1fr;gap:10px;padding:10px 14px;border-bottom:1px solid #1c1c22;align-items:center}
+.row:active{background:#1a1a20}
+.row.playing{background:#241408; border-left: 3px solid var(--acc)}
+.row .i{color:var(--dim);text-align:right;font-size:13px}
+.row .t{overflow:hidden}
+.row .t .tt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px}
+.row .t .aa{color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#player{background:var(--panel);border-top:1px solid var(--line);padding:8px 12px;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+#np{display:flex;justify-content:space-between;margin-bottom:6px}
+#np-title{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bottom{display:flex;gap:6px;padding:8px 12px;border-top:1px solid var(--line)}
+#bottom button{flex:1;padding:10px;background:#202028;color:var(--fg);border:1px solid var(--line);border-radius:10px;font-size:13px}
+</style>
+</head>
+<body>
+<div id="top"><input id="search" placeholder="поиск" autocomplete="off"></div>
+<div id="list"></div>
+<div id="player">
+  <div id="np"><div id="np-title">—</div></div>
+  <iframe id="sc-widget" width="100%" height="166" frameborder="0" allow="autoplay" style="border-radius:10px; margin-top:5px;"></iframe>
+</div>
+<div id="bottom">
+  <button id="btn-sc">+ SoundCloud</button>
+</div>
+<div id="modal" style="position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:16px;z-index:100">
+  <div id="box" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;width:100%;max-width:460px">
+  </div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+const state={tracks:[],qi:-1};
+const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await r.text());return r.json()}
+
+async function loadTracks(){
+  state.tracks=await api('/api/tracks?q='+encodeURIComponent($('#search').value));
+  render();
+}
+
+function render(){
+  const l=$('#list');
+  if(!state.tracks.length){l.innerHTML='<div class="empty">пусто</div>';return}
+  l.innerHTML=state.tracks.map((t,i)=>`
+    <div class="row ${state.qi===i?'playing':''}" data-idx="${i}">
+      <div class="i">${i+1}</div>
+      <div class="t">
+        <div class="tt">${esc(t.title)}</div>
+        <div class="aa">${esc(t.artist||'—')}</div>
+      </div>
+    </div>`).join('');
+  l.querySelectorAll('.row').forEach(el=>el.onclick=()=>playFrom(Number(el.dataset.idx)));
+}
+
+function playFrom(idx){
+  state.qi = idx;
+  const t = state.tracks[idx];
+  render();
+  $('#np-title').textContent = t.title + (t.artist ? ' — ' + t.artist : '');
+  
+  if (t.source === 'soundcloud' && t.url) {
+    const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23ff5500&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
+    $('#sc-widget').src = widgetUrl;
+  } else {
+    $('#sc-widget').src = `/api/stream/${t.id}`; 
+  }
+}
+
+let st;$('#search').oninput=e=>{clearTimeout(st);st=setTimeout(loadTracks,300)};
+
+function openModal(html){$('#box').innerHTML=html;$('#modal').style.display='flex'}
+window.closeModal=()=>{$('#modal').style.display='none'}
+
+$('#btn-sc').onclick=()=>{
+  openModal(`
+    <h3>Импорт SoundCloud (API)</h3>
+    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Ссылка на лайки</label>
+    <input id="sc-url" value="https://soundcloud.com/cekcyaji/likes" style="width:100%;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;">
+    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Cookies</label>
+    <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..." style="width:100%;height:100px;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;"></textarea>
+    <div style="margin-top:15px;display:flex;gap:10px">
+      <button onclick="closeModal()" style="flex:1;padding:10px;background:#202028;color:white;border:0;border-radius:8px">Отмена</button>
+      <button class="pri" onclick="startScImport()" style="flex:1;padding:10px;background:var(--acc);color:white;border:0;border-radius:8px">Импорт</button>
+    </div>
+  `);
+};
+window.startScImport = async () => {
+  const url=$('#sc-url').value; const cookies=$('#sc-ck').value;
+  try {
+    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
+    closeModal();
+    setTimeout(loadTracks, 3000);
+  } catch(e) { alert(e.message); }
+};
+
+loadTracks();
+</script>
+</body>
+</html>
+"""
+
+MANIFEST = {
+    "name": "SCPlayer", "short_name": "SCPlayer", "start_url": "/",
+    "display": "standalone", "background_color": "#0e0e11", "theme_color": "#ff5500",
+    "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}],
+}
+
 def db():
     if not hasattr(_local, "c"):
         _local.c = sqlite3.connect(DB, check_same_thread=False)
@@ -147,145 +268,6 @@ def sc_import(url, cookies_text, job):
         
     job.log("готово")
 
-INDEX_HTML = r"""<!DOCTYPE html>
-<html lang="ru">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-<title>SCPlayer</title>
-<link rel="manifest" href="/manifest.json">
-<style>
-*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-:root{--bg:#0e0e11;--panel:#17171c;--line:#26262e;--fg:#e8e8ee;--dim:#8b8b98;--acc:#ff5500}
-body{background:var(--bg);color:var(--fg);font:15px/1.4 sans-serif;height:100dvh;display:flex;flex-direction:column}
-#top{padding:10px;background:var(--panel);border-bottom:1px solid var(--line)}
-#search{width:100%;padding:10px;background:#0b0b0e;color:var(--fg);border:1px solid var(--line);border-radius:10px;font-size:16px}
-#list{flex:1;overflow-y:auto}
-.row{display:grid;grid-template-columns:36px 1fr;gap:10px;padding:10px 14px;border-bottom:1px solid #1c1c22;align-items:center}
-.row:active{background:#1a1a20}
-.row.playing{background:#241408; border-left: 3px solid var(--acc)}
-.row .i{color:var(--dim);text-align:right;font-size:13px}
-.row .t{overflow:hidden}
-.row .t .tt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px}
-.row .t .aa{color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#player{background:var(--panel);border-top:1px solid var(--line);padding:8px 12px;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
-#np{display:flex;justify-content:space-between;margin-bottom:6px}
-#np-title{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#bottom{display:flex;gap:6px;padding:8px 12px;border-top:1px solid var(--line)}
-#bottom button{flex:1;padding:10px;background:#202028;color:var(--fg);border:1px solid var(--line);border-radius:10px;font-size:13px}
-</style>
-</head>
-<body>
-<div id="top"><input id="search" placeholder="поиск" autocomplete="off"></div>
-<div id="list"></div>
-<div id="player">
-  <div id="np"><div id="np-title">—</div></div>
-  <iframe id="sc-widget" width="100%" height="166" frameborder="0" allow="autoplay" style="border-radius:10px; margin-top:5px;"></iframe>
-</div>
-<div id="bottom">
-  <button id="btn-sc">+ SoundCloud</button>
-</div>
-<div id="modal" style="position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:16px;z-index:100">
-  <div id="box" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;width:100%;max-width:460px">
-  </div>
-</div>
-
-<script>
-const $=s=>document.querySelector(s);
-const state={tracks:[],qi:-1};
-const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await r.text());return r.json()}
-
-async function loadTracks(){
-  state.tracks=await api('/api/tracks?q='+encodeURIComponent($('#search').value));
-  render();
-}
-
-function render(){
-  const l=$('#list');
-  if(!state.tracks.length){l.innerHTML='<div class="empty">пусто</div>';return}
-  l.innerHTML=state.tracks.map((t,i)=>`
-    <div class="row ${state.qi===i?'playing':''}" data-idx="${i}">
-      <div class="i">${i+1}</div>
-      <div class="t">
-        <div class="tt">${esc(t.title)}</div>
-        <div class="aa">${esc(t.artist||'—')}</div>
-      </div>
-    </div>`).join('');
-  l.querySelectorAll('.row').forEach(el=>el.onclick=()=>playFrom(Number(el.dataset.idx)));
-}
-
-function playFrom(idx){
-  state.qi = idx;
-  const t = state.tracks[idx];
-  render();
-  $('#np-title').textContent = t.title + (t.artist ? ' — ' + t.artist : '');
-  
-  if (t.source === 'soundcloud' && t.url) {
-    const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23ff5500&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
-    $('#sc-widget').src = widgetUrl;
-  } else {
-    $('#sc-widget').src = `/api/stream/${t.id}`; 
-  }
-}
-
-let st;$('#search').oninput=e=>{clearTimeout(st);st=setTimeout(loadTracks,300)};
-
-function openModal(html){$('#box').innerHTML=html;$('#modal').style.display='flex'}
-window.closeModal=()=>{$('#modal').style.display='none'}
-
-$('#btn-sc').onclick=()=>{
-  openModal(`
-    <h3>Импорт SoundCloud (API)</h3>
-    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Ссылка на лайки</label>
-    <input id="sc-url" value="https://soundcloud.com/cekcyaji/likes" style="width:100%;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;">
-    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Cookies</label>
-    <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..." style="width:100%;height:100px;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;"></textarea>
-    <div style="margin-top:15px;display:flex;gap:10px">
-      <button onclick="closeModal()" style="flex:1;padding:10px;background:#202028;color:white;border:0;border-radius:8px">Отмена</button>
-      <button class="pri" onclick="startScImport()" style="flex:1;padding:10px;background:var(--acc);color:white;border:0;border-radius:8px">Импорт</button>
-    </div>
-  `);
-};
-window.startScImport = async () => {
-  const url=$('#sc-url').value; const cookies=$('#sc-ck').value;
-  try {
-    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
-    closeModal();
-    setTimeout(loadTracks, 3000);
-  } catch(e) { alert(e.message); }
-};
-
-loadTracks();
-</script>
-</body>
-</html>
-"""
-
-MANIFEST = {
-    "name": "SCPlayer", "short_name": "SCPlayer", "start_url": "/",
-    "display": "standalone", "background_color": "#0e0e11", "theme_color": "#ff5500",
-    "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}],
-}
-
-@app.route("/")
-def index():
-    return INDEX_HTML
-
-@app.route("/manifest.json")
-def manifest(): return jsonify(MANIFEST)
-
-@app.route("/sw.js")
-def sw(): return Response("self.addEventListener('fetch',()=>{});", mimetype="application/javascript")
-
-@app.route("/icon-192.png")
-def icon192():
-    from PIL import Image, ImageDraw
-    img = Image.new("RGB", (192, 192), (255, 85, 0))
-    ImageDraw.Draw(img).text((60, 80), "SC", fill="white")
-    buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
-    return send_file(buf, mimetype="image/png")
-
 @app.route("/api/tracks")
 def api_tracks():
     c = db()
@@ -332,6 +314,24 @@ def api_stream(tid):
     if t.get("local_path") and os.path.exists(t["local_path"]):
         return send_file(t["local_path"], conditional=True)
     abort(404)
+
+@app.route("/")
+def index():
+    return INDEX_HTML
+
+@app.route("/manifest.json")
+def manifest(): return jsonify(MANIFEST)
+
+@app.route("/sw.js")
+def sw(): return Response("self.addEventListener('fetch',()=>{});", mimetype="application/javascript")
+
+@app.route("/icon-192.png")
+def icon192():
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (192, 192), (255, 85, 0))
+    ImageDraw.Draw(img).text((60, 80), "SC", fill="white")
+    buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
+    return send_file(buf, mimetype="image/png")
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
