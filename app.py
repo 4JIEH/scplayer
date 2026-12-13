@@ -1,6 +1,6 @@
 import os, re, json, time, uuid, threading, sqlite3, hashlib, io
 from flask import Flask, request, jsonify, send_file, Response, abort
-import requests
+import yt_dlp
 
 app = Flask(__name__)
 DB = os.environ.get("SCPLAYER_DB", "/app/library.db")
@@ -22,7 +22,7 @@ body{background:var(--bg);color:var(--fg);font:15px/1.4 sans-serif;height:100dvh
 #top{padding:10px;background:var(--panel);border-bottom:1px solid var(--line)}
 #search{width:100%;padding:10px;background:#0b0b0e;color:var(--fg);border:1px solid var(--line);border-radius:10px;font-size:16px}
 #list{flex:1;overflow-y:auto}
-.row{display:grid;grid-template-columns:36px 1fr;gap:10px;padding:10px 14px;border-bottom:1px solid #1c1c22;align-items:center}
+.row{display:grid;grid-template-columns:36px 1fr;gap:10px;padding:10px 14px;border-bottom:1px solid #1c1c22;align-items:center;cursor:pointer}
 .row:active{background:#1a1a20}
 .row.playing{background:#241408; border-left: 3px solid var(--acc)}
 .row .i{color:var(--dim);text-align:right;font-size:13px}
@@ -44,7 +44,7 @@ body{background:var(--bg);color:var(--fg);font:15px/1.4 sans-serif;height:100dvh
   <iframe id="sc-widget" width="100%" height="166" frameborder="0" allow="autoplay" style="border-radius:10px; margin-top:5px;"></iframe>
 </div>
 <div id="bottom">
-  <button id="btn-sc">+ SoundCloud</button>
+  <button id="btn-sc">+ Загрузить лайки</button>
 </div>
 <div id="modal" style="position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:16px;z-index:100">
   <div id="box" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;width:100%;max-width:460px">
@@ -82,10 +82,10 @@ function playFrom(idx){
   render();
   $('#np-title').textContent = t.title + (t.artist ? ' — ' + t.artist : '');
   
-  if (t.source === 'soundcloud' && t.url) {
+  if (t.url) {
     const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23ff5500&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
     $('#sc-widget').src = widgetUrl;
-  } else {
+  } else if (t.local_path) {
     $('#sc-widget').src = `/api/stream/${t.id}`; 
   }
 }
@@ -97,23 +97,21 @@ window.closeModal=()=>{$('#modal').style.display='none'}
 
 $('#btn-sc').onclick=()=>{
   openModal(`
-    <h3>Импорт SoundCloud (API)</h3>
-    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Ссылка на лайки</label>
-    <input id="sc-url" value="https://soundcloud.com/cekcyaji/likes" style="width:100%;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;">
-    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Cookies</label>
-    <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..." style="width:100%;height:100px;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;"></textarea>
+    <h3>Загрузка лайков</h3>
+    <div style="font-size:12px;margin:10px 0;">Введи свой ник на SoundCloud (без https://soundcloud.com/):</div>
+    <input id="sc-user" value="cekcyaji" style="width:100%;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;">
     <div style="margin-top:15px;display:flex;gap:10px">
       <button onclick="closeModal()" style="flex:1;padding:10px;background:#202028;color:white;border:0;border-radius:8px">Отмена</button>
-      <button class="pri" onclick="startScImport()" style="flex:1;padding:10px;background:var(--acc);color:white;border:0;border-radius:8px">Импорт</button>
+      <button class="pri" onclick="startScImport()" style="flex:1;padding:10px;background:var(--acc);color:white;border:0;border-radius:8px">Загрузить</button>
     </div>
   `);
 };
 window.startScImport = async () => {
-  const url=$('#sc-url').value; const cookies=$('#sc-ck').value;
+  const user=$('#sc-user').value.trim();if(!user)return;
   try {
-    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
+    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user})});
     closeModal();
-    setTimeout(loadTracks, 3000);
+    setTimeout(loadTracks, 4000); // ждем 4 сек и обновляем
   } catch(e) { alert(e.message); }
 };
 
@@ -190,77 +188,40 @@ def spawn(job, fn, *a, **kw):
     threading.Thread(target=run, daemon=True).start()
     return job
 
-def sc_import(url, cookies_text, job):
-    m = re.search(r'soundcloud\.com/([^/]+)', url)
-    if not m: raise RuntimeError("Неверная ссылка")
-    user = m.group(1)
+def sc_import(user, job):
+    job.log(f"Загружаю лайки для {user}...")
+    url = f"https://soundcloud.com/{user}/likes"
     
-    headers = {"User-Agent": "Mozilla/5.0"}
-    oauth_token = None
+    # yt-dlp в режиме extract_flat делает один запрос и выдает весь список
+    opts = {
+        "quiet": True, 
+        "no_warnings": True, 
+        "skip_download": True,
+        "extract_flat": "in_playlist", 
+        "ignoreerrors": True
+    }
     
-    if cookies_text:
-        for line in cookies_text.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 7:
-                if parts[5] == "oauth_token":
-                    oauth_token = parts[6]
-                headers["Cookie"] = headers.get("Cookie", "") + f"{parts[5]}={parts[6]}; "
-                
-    if not oauth_token:
-        raise RuntimeError("Не найден oauth_token в куки!")
-
-    job.log("Получаю ключ SoundCloud...")
-    html = requests.get("https://soundcloud.com/", headers=headers, timeout=10).text
-    scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
-    client_id = None
-    for script in reversed(scripts):
-        js = requests.get(script, timeout=10).text
-        cm = re.search(r'client_id:"([a-zA-Z0-9]{32})"', js)
-        if cm: client_id = cm.group(1); break
-    if not client_id: raise RuntimeError("Ошибка получения client_id")
-
-    job.log("Загружаю треки через API...")
-    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200&linked_partitioning=1"
-    headers["Authorization"] = f"OAuth {oauth_token}"
-    
-    all_tracks = []
-    
-    while api_url:
-        r = requests.get(api_url, headers=headers, timeout=15)
-        if r.status_code != 200: 
-            raise RuntimeError(f"Ошибка API ({r.status_code}): {r.text}")
-            
-        data = r.json()
-        all_tracks.extend(data.get("collection", []))
+    try:
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(url, download=False)
+    except Exception as e:
+        raise RuntimeError(f"Ошибка yt-dlp: {e}")
         
-        api_url = data.get("next_href")
-        job.log(f"Скачано {len(all_tracks)} треков...")
-        time.sleep(0.5)
+    entries = [e for e in (info.get("entries") or []) if e]
+    if not entries:
+        raise RuntimeError("Не удалось получить треки (возможно, профиль закрыт)")
+        
+    job.total = len(entries)
+    job.log(f"Найдено {job.total} треков. Сохраняю...")
 
-    job.total = len(all_tracks)
-    job.log(f"Всего найдено {job.total} треков. Сохраняю...")
-
-    for i, item in enumerate(all_tracks):
+    for i, e in enumerate(entries):
         try:
-            track = item.get("track") or item
-            if not track or track.get("kind") != "track":
-                job.done = i + 1
-                continue
-                
-            permalink = track.get("permalink_url")
-            if not permalink or not permalink.startswith("https://soundcloud.com/"):
-                job.done = i + 1
-                continue
-
             upsert({
                 "source": "soundcloud",
-                "source_id": track.get("id"),
-                "title": track.get("title", "Untitled"),
-                "artist": track.get("user", {}).get("username"),
-                "genre": track.get("genre"),
-                "duration": track.get("duration", 0) / 1000.0,
-                "url": permalink,
-                "artwork_url": track.get("artwork_url"),
+                "source_id": e.get("id") or e.get("url"),
+                "title": e.get("title", "Untitled"),
+                "artist": e.get("uploader") or e.get("artist"),
+                "url": e.get("webpage_url") or e.get("url"),
             })
         except Exception as ex:
             job.log(f"skip {i}: {ex}")
@@ -294,9 +255,9 @@ def api_facets():
 @app.route("/api/import/sc", methods=["POST"])
 def api_import_sc():
     b = request.json or {}
-    url = (b.get("url") or "").strip()
-    if not url: abort(400)
-    j = spawn(Job("sc"), sc_import, url, b.get("cookies", ""))
+    user = (b.get("user") or "").strip()
+    if not user: abort(400)
+    j = spawn(Job("sc"), sc_import, user)
     return jsonify({"job": j.id})
 
 @app.route("/api/jobs/<jid>")
