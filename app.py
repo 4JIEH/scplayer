@@ -397,7 +397,6 @@ body{background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,"Segoe UI"
 <div id="modal">
   <div class="box" id="box"></div>
 </div>
-
 <script>
 const $=s=>document.querySelector(s), audio=$('#audio');
 const state={tracks:[],queue:[],qi:-1,shuffle:true,f:{q:'',artist:'',genre:''},sort:'added_at',asc:false};
@@ -480,48 +479,50 @@ let st;$('#search').oninput=e=>{clearTimeout(st);st=setTimeout(()=>{state.f.q=e.
 function openModal(html){$('#box').innerHTML=html;$('#modal').classList.add('on')}
 window.closeModal=()=>{$('#modal').classList.remove('on')}
 
-$('#btn-sc').onclick=()=>openModal(`
-  <h3>Импорт SoundCloud</h3>
-  <label>Ссылка (лайки / плейлист / профиль)</label>
-  <input id="sc-url" placeholder="https://soundcloud.com/ник/likes">
-  <label>Cookies из браузера (опционально, для лайков)</label>
-  <textarea id="sc-ck" placeholder="Вставь сюда строку cookies из DevTools → Network → любой запрос → Cookie"></textarea>
-  <div class="hint">Как взять cookies: зайди на soundcloud.com в браузере на компе → F12 → Network → обнови → выбери любой запрос к soundcloud.com → вкладка Headers → поле Cookie → скопируй всю строку. Вставь сюда. Без cookies импортируются только публичные треки.</div>
-  <div class="log" id="sc-log"></div>
-  <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" id="sc-go">Импорт</button></div>
-`);
-setTimeout(()=>{
-  $('#sc-go').onclick=async()=>{
-    const url=$('#sc-url').value.trim();if(!url)return alert('Нужна ссылка');
-    const cookies=$('#sc-ck').value.trim();
-    try {
-      const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
-      poll(job,$('#sc-log'));
-    } catch(e) { alert('Ошибка: ' + e.message); }
-  };
-},10);
+$('#btn-sc').onclick=()=>{
+  openModal(`
+    <h3>Импорт SoundCloud</h3>
+    <label>Ссылка (лайки / плейлист / профиль)</label>
+    <input id="sc-url" placeholder="https://soundcloud.com/ник/likes">
+    <label>Cookies из браузера (опционально, для лайков)</label>
+    <textarea id="sc-ck" placeholder="Вставь сюда строку cookies из DevTools → Network → любой запрос → Cookie"></textarea>
+    <div class="hint">Как взять cookies: зайди на soundcloud.com в браузере на компе → F12 → Network → обнови → выбери любой запрос к soundcloud.com → вкладка Headers → поле Cookie → скопируй всю строку. Вставь сюда. Без cookies импортируются только публичные треки.</div>
+    <div class="log" id="sc-log"></div>
+    <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startScImport()">Импорт</button></div>
+  `);
+};
 
-$('#btn-tg').onclick=()=>openModal(`
-  <h3>Импорт Telegram</h3>
-  <div class="hint" style="margin-bottom:10px">Создай бота: @BotFather в Telegram → /newbot → получишь токен. Потом напиши боту любое сообщение, чтобы он видел чат.</div>
-  <label>Токен бота</label>
-  <input id="tg-token" placeholder="123456:ABC-DEF...">
-  <label>ID чата</label>
-  <input id="tg-chat" placeholder="-100123456789 или твой user_id">
-  <div class="hint">Свой ID узнаешь у @userinfobot. Для канала/группы: добавь бота админом и вставь -100...</div>
-  <div class="log" id="tg-log"></div>
-  <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" id="tg-go">Импорт</button></div>
-`);
-setTimeout(()=>{
-  $('#tg-go').onclick=async()=>{
-    const token=$('#tg-token').value.trim(),chat=$('#tg-chat').value.trim();
-    if(!token||!chat)return alert('Нужен токен и ID');
-    try {
-      const {job}=await api('/api/import/tg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,chat_id:chat})});
-      poll(job,$('#tg-log'));
-    } catch(e) { alert('Ошибка: ' + e.message); }
-  };
-},10);
+window.startScImport = async () => {
+  const url=$('#sc-url').value.trim();if(!url)return alert('Нужна ссылка');
+  const cookies=$('#sc-ck').value.trim();
+  try {
+    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
+    poll(job,$('#sc-log'));
+  } catch(e) { alert('Ошибка: ' + e.message); }
+};
+
+$('#btn-tg').onclick=()=>{
+  openModal(`
+    <h3>Импорт Telegram</h3>
+    <div class="hint" style="margin-bottom:10px">Создай бота: @BotFather в Telegram → /newbot → получишь токен. Потом напиши боту любое сообщение, чтобы он видел чат.</div>
+    <label>Токен бота</label>
+    <input id="tg-token" placeholder="123456:ABC-DEF...">
+    <label>ID чата</label>
+    <input id="tg-chat" placeholder="-100123456789 или твой user_id">
+    <div class="hint">Свой ID узнаешь у @userinfobot. Для канала/группы: добавь бота админом и вставь -100...</div>
+    <div class="log" id="tg-log"></div>
+    <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startTgImport()">Импорт</button></div>
+  `);
+};
+
+window.startTgImport = async () => {
+  const token=$('#tg-token').value.trim(),chat=$('#tg-chat').value.trim();
+  if(!token||!chat)return alert('Нужен токен и ID');
+  try {
+    const {job}=await api('/api/import/tg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,chat_id:chat})});
+    poll(job,$('#tg-log'));
+  } catch(e) { alert('Ошибка: ' + e.message); }
+};
 
 async function poll(jid,el){
   el.style.display='block';
@@ -536,6 +537,7 @@ async function poll(jid,el){
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 loadFacets();loadTracks();
 </script>
+
 </body>
 </html>
 """
