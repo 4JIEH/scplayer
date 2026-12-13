@@ -24,28 +24,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
   --bg:#000000; --sidebar:#1c1c1e; --player-bg:rgba(28,28,30,0.95);
   --line:#2c2c2e; --fg:#ffffff; --dim:#8e8e93; --acc:#fa2d48; --hover:#2c2c2e;
 }
+/* ГЛАВНЫЙ ФИКС ДЛЯ IOS: иконки не перехватывают тапы */
+svg { pointer-events: none; }
+button, .nav-item, .track { touch-action: manipulation; }
+
 body{
   background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
   height:100dvh;display:flex;overflow:hidden;
 }
 
-/* Sidebar (Desktop) */
 #sidebar{
   width:260px;background:var(--sidebar);border-right:1px solid var(--line);
   display:flex;flex-direction:column;flex-shrink:0;transition:transform 0.3s ease;
   z-index:1000;
 }
-.sidebar-header{
-  padding:24px 20px;display:flex;justify-content:space-between;align-items:center;
-}
+.sidebar-header{padding:24px 20px;display:flex;justify-content:space-between;align-items:center;}
 .logo{font-size:22px;font-weight:700;color:var(--fg);letter-spacing:-0.5px;display:flex;align-items:center;gap:8px;}
 .logo svg{fill:var(--acc);width:24px;height:24px;}
-#close-sidebar{display:none;background:none;border:none;color:var(--dim);font-size:24px;cursor:pointer;}
+#close-sidebar{display:none;background:none;border:none;color:var(--dim);font-size:24px;cursor:pointer;padding:8px;}
 
 .nav{padding:0 12px;overflow-y:auto;flex:1;}
 .nav-title{font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:var(--dim);margin:24px 12px 8px;font-weight:600;}
 .nav-item{
-  padding:8px 12px;border-radius:8px;cursor:pointer;color:var(--fg);
+  padding:10px 12px;border-radius:8px;cursor:pointer;color:var(--fg);
   display:flex;align-items:center;gap:10px;margin-bottom:2px;font-weight:500;
 }
 .nav-item:hover{background:var(--hover);}
@@ -53,27 +54,25 @@ body{
 .nav-item.active svg{fill:var(--acc);}
 .nav-item svg{fill:var(--dim);width:18px;height:18px;}
 
-/* Main Content */
 #main{flex:1;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);}
 #header{
   padding:16px 24px;display:flex;align-items:center;gap:16px;
-  background:rgba(0,0,0,0.8);backdrop-filter:blur(20px);z-index:10;
+  background:rgba(0,0,0,0.8);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);z-index:20;
   border-bottom:1px solid var(--line);
 }
 #hamburger{
-  display:none;background:none;border:none;color:var(--fg);cursor:pointer;padding:0;
+  display:none;background:none;border:none;color:var(--fg);cursor:pointer;padding:8px;margin-left:-8px;
 }
-#hamburger svg{width:24px;height:24px;fill:currentColor;}
+#hamburger svg{width:28px;height:28px;fill:currentColor;}
 
 .search-wrapper{flex:1;position:relative;max-width:600px;}
 .search-wrapper svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);fill:var(--dim);width:16px;height:16px;}
-#search{width:100%;padding:10px 12px 10px 36px;background:#1c1c1e;color:var(--fg);border:none;border-radius:8px;font-size:15px;outline:none;}
+#search{width:100%;padding:10px 12px 10px 36px;background:#1c1c1e;color:var(--fg);border:none;border-radius:8px;font-size:16px;outline:none;}
 #search:focus{background:#2c2c2e;box-shadow:0 0 0 2px rgba(250,45,72,0.3);}
 #shuffle-btn{background:#1c1c1e;color:var(--fg);border:none;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;}
-#shuffle-btn:hover{background:#2c2c2e;}
 #shuffle-btn.active{color:var(--acc);}
 
-#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:300px;}
+#content{flex:1;overflow-y:auto;padding:24px;padding-bottom:300px;-webkit-overflow-scrolling:touch;}
 .track-list{display:flex;flex-direction:column;width:100%;}
 .track-header{
   display:grid;grid-template-columns:40px 1fr 120px;gap:16px;
@@ -82,7 +81,7 @@ body{
 }
 .track{
   display:grid;grid-template-columns:40px 1fr 120px;gap:16px;align-items:center;
-  padding:10px 16px;border-radius:8px;cursor:pointer;transition:background 0.15s;
+  padding:12px 16px;border-radius:8px;cursor:pointer;transition:background 0.15s;
 }
 .track:hover{background:var(--hover);}
 .track.playing .track-title{color:var(--acc);}
@@ -93,11 +92,9 @@ body{
 .track-artist{color:var(--dim);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;}
 .track-actions{display:flex;justify-content:flex-end;gap:12px;opacity:0;transition:opacity 0.2s;}
 .track:hover .track-actions{opacity:1;}
-.icon-btn{background:none;border:none;color:var(--dim);cursor:pointer;padding:4px;}
-.icon-btn:hover{color:var(--fg);}
+.icon-btn{background:none;border:none;color:var(--dim);cursor:pointer;padding:8px;}
 .icon-btn svg{fill:currentColor;width:20px;height:20px;}
 
-/* Player */
 #player{
   position:fixed;bottom:0;left:0;right:0;z-index:100;
   background:var(--player-bg);backdrop-filter:blur(30px);-webkit-backdrop-filter:blur(30px);
@@ -107,54 +104,55 @@ body{
 }
 .player-inner{width:100%;max-width:800px;display:flex;flex-direction:column;gap:10px;}
 .controls{display:flex;justify-content:center;align-items:center;gap:24px;}
-.control-btn{background:none;border:none;color:var(--fg);cursor:pointer;display:flex;align-items:center;justify-content:center;}
+.control-btn{background:none;border:none;color:var(--fg);cursor:pointer;display:flex;align-items:center;justify-content:center;padding:8px;}
 .control-btn:hover{color:var(--acc);}
-.control-btn svg{width:28px;height:28px;fill:currentColor;}
-.control-btn.play-btn svg{width:36px;height:36px;}
+.control-btn svg{width:32px;height:32px;fill:currentColor;}
+.control-btn.play-btn svg{width:40px;height:40px;}
 
 #iframe-container{border-radius:12px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,0.5);height:166px;background:#000;}
 iframe{width:100%;height:100%;border:none;}
 
-/* Modal */
-#modal{position:fixed;inset:0;background:rgba(0,0,0,0.6);backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:200;padding:20px;}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,0.6);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);display:none;align-items:center;justify-content:center;z-index:200;padding:20px;}
 .modal-content{background:#1c1c1e;border-radius:16px;padding:24px;width:100%;max-width:400px;}
 .modal-content h3{margin-bottom:16px;font-size:20px;font-weight:600;}
 .input-group{margin-bottom:16px;}
 .input-group label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px;}
-.input-group input{width:100%;padding:12px;background:#000;color:var(--fg);border:1px solid var(--line);border-radius:8px;font-size:15px;outline:none;}
+.input-group input{width:100%;padding:12px;background:#000;color:var(--fg);border:1px solid var(--line);border-radius:8px;font-size:16px;outline:none;}
 .input-group input:focus{border-color:var(--acc);}
 .modal-actions{display:flex;gap:12px;justify-content:flex-end;margin-top:24px;}
-.btn{background:var(--acc);color:#fff;border:none;padding:10px 20px;border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;}
-.btn-ghost{background:none;border:none;color:var(--fg);padding:10px 20px;font-size:15px;font-weight:600;cursor:pointer;}
+.btn{background:var(--acc);color:#fff;border:none;padding:12px 24px;border-radius:8px;font-size:16px;font-weight:600;cursor:pointer;}
+.btn-ghost{background:none;border:none;color:var(--fg);padding:12px 24px;font-size:16px;font-weight:600;cursor:pointer;}
 .empty{padding:60px;text-align:center;color:var(--dim);font-size:15px;}
 
-/* МОБИЛЬНАЯ ВЕРСИЯ */
 @media (max-width: 768px) {
   #sidebar {
     position: fixed;
     top: 0; left: 0; bottom: 0;
     transform: translateX(-100%);
     box-shadow: 5px 0 30px rgba(0,0,0,0.8);
+    /* ФИКС: Спрятанный сайдбар не должен перехватывать тапы */
+    pointer-events: none; 
   }
   #sidebar.open {
     transform: translateX(0);
+    pointer-events: auto;
   }
   #close-sidebar, #hamburger { display: block; }
   
   #header { padding: 12px 16px; gap: 12px; }
-  #shuffle-btn span { display: none; } /* Прячем текст, оставляем иконку */
+  #shuffle-btn span { display: none; }
   #content { padding: 16px; padding-bottom: 280px; }
   
-  .track-header { display: none; } /* Прячем заголовки колонок */
+  .track-header { display: none; }
   
   .track {
-    grid-template-columns: 30px 1fr; /* Только индекс и инфа */
-    padding: 12px 8px;
+    grid-template-columns: 30px 1fr;
+    padding: 14px 8px;
   }
-  .track-actions { display: none; } /* Прячем кнопку добавления на мобилке */
+  .track-actions { display: none; }
   
   #player { padding: 10px; }
-  #iframe-container { height: 150px; } /* Чуть компактнее для экрана телефона */
+  #iframe-container { height: 150px; }
   .controls { gap: 16px; }
 }
 </style>
@@ -241,16 +239,20 @@ function closeMobileSidebar() { if(window.innerWidth <= 768) $('#sidebar').class
 
 let widget;
 window.onload = function() {
-    widget = SC.Widget(document.getElementById('sc-widget'));
-    widget.bind(SC.Widget.Events.FINISH, function() { nextTrack(); });
-    widget.bind(SC.Widget.Events.PLAY, function() {
-        state.isPlaying = true;
-        $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
-    });
-    widget.bind(SC.Widget.Events.PAUSE, function() {
-        state.isPlaying = false;
-        $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-    });
+    try {
+        widget = SC.Widget(document.getElementById('sc-widget'));
+        widget.bind(SC.Widget.Events.FINISH, function() { nextTrack(); });
+        widget.bind(SC.Widget.Events.PLAY, function() {
+            state.isPlaying = true;
+            $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+        });
+        widget.bind(SC.Widget.Events.PAUSE, function() {
+            state.isPlaying = false;
+            $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+        });
+    } catch(e) {
+        console.error("Widget failed:", e);
+    }
 };
 
 async function loadPlaylists(){
@@ -315,7 +317,7 @@ function playFrom(idx){
   state.qi = idx;
   const t = state.tracks[idx];
   render();
-  if (t.url && t.url.includes('soundcloud.com')) {
+  if (t.url && t.url.includes('soundcloud.com') && widget) {
     widget.load(t.url, { auto_play: true, color: '#fa2d48', hide_related: true, show_comments: false });
   }
 }
