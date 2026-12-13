@@ -94,27 +94,39 @@ def sc_import(url, cookies_text, job):
     job.log(f"Найдено {job.total} треков. Сохраняю...")
 
     for i, e in enumerate(entries):
-        try:
-            full = e
-            if e.get("_type") == "url" or not e.get("uploader"):
-                o2 = {k: v for k, v in opts.items() if k != "extract_flat"}
-                with yt_dlp.YoutubeDL(o2) as y:
-                    full = y.extract_info(e.get("url") or e.get("webpage_url"), download=False) or e
-            
-            upsert({
-                "source": "soundcloud",
-                "source_id": full.get("id") or e.get("id") or e.get("url"),
-                "title": full.get("title") or e.get("title") or "Untitled",
-                "artist": full.get("uploader") or full.get("artist"),
-                "genre": full.get("genre"),
-                "duration": full.get("duration"),
-                "url": full.get("webpage_url") or e.get("url"),
-                "artwork_url": full.get("thumbnail"),
-            })
-        except Exception as ex:
-            job.log(f"skip {i}: {ex}")
+        success = False
+        retries = 0
+        while not success and retries < 5:
+            try:
+                full = e
+                if e.get("_type") == "url" or not e.get("uploader"):
+                    o2 = {k: v for k, v in opts.items() if k != "extract_flat"}
+                    with yt_dlp.YoutubeDL(o2) as y:
+                        full = y.extract_info(e.get("url") or e.get("webpage_url"), download=False) or e
+                
+                upsert({
+                    "source": "soundcloud",
+                    "source_id": full.get("id") or e.get("id") or e.get("url"),
+                    "title": full.get("title") or e.get("title") or "Untitled",
+                    "artist": full.get("uploader") or full.get("artist"),
+                    "genre": full.get("genre"),
+                    "duration": full.get("duration"),
+                    "url": full.get("webpage_url") or e.get("url"),
+                    "artwork_url": full.get("thumbnail"),
+                })
+                success = True
+                time.sleep(1.0)
+            except Exception as ex:
+                if "429" in str(ex) or "Too Many Requests" in str(ex):
+                    job.log(f"Бан от SoundCloud (429). Жду 15 секунд...")
+                    time.sleep(15)
+                    retries += 1
+                else:
+                    job.log(f"skip {i}: {ex}")
+                    success = True
+                    time.sleep(1.0)
+                    
         job.done = i + 1
-        time.sleep(0.2)
     job.log("готово")
 
 STREAM_CACHE = {}
@@ -471,7 +483,7 @@ $('#btn-sc').onclick=()=>{
     <input id="sc-url" placeholder="https://soundcloud.com/твой_ник/likes">
     <label>Cookies (из расширения "Get cookies.txt")</label>
     <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..."></textarea>
-    <div class="hint">Поставь в Chrome расширение <b>Get cookies.txt LOCALLY</b>. Зайди на SoundCloud, нажми на расширение и выбери <b>Export</b>. Открой скачанный файл блокнотом, скопируй ВЕСЬ текст и вставь сюда.</div>
+    <div class="hint">Поставь в браузере расширение <b>Get cookies.txt LOCALLY</b>. Зайди на SoundCloud, нажми на расширение и выбери <b>Export</b>. Открой скачанный файл блокнотом, скопируй ВЕСЬ текст и вставь сюда.</div>
     <div class="log" id="sc-log"></div>
     <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startScImport()">Импорт</button></div>
   `);
