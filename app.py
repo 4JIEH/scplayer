@@ -218,7 +218,6 @@ async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await 
 function toggleSidebar() { $('#sidebar').classList.toggle('open'); }
 function closeMobileSidebar() { if(window.innerWidth <= 768) $('#sidebar').classList.remove('open'); }
 
-// Слушатели для нативного аудио
 audio.onended = () => { nextTrack(); };
 audio.onplay = () => { $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>'; };
 audio.onpause = () => { $('#play-icon').innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'; };
@@ -288,6 +287,7 @@ function playFrom(idx){
   
   $('#loading').style.display = 'block';
   audio.src = '/api/stream/' + t.id;
+  audio.load(); // Принудительная загрузка для Safari
   audio.play().then(() => {
     $('#loading').style.display = 'none';
   }).catch(e => {
@@ -522,17 +522,32 @@ def resolve_stream(t):
     if t["id"] in STREAM_CACHE and STREAM_CACHE[t["id"]][1] > time.time():
         return STREAM_CACHE[t["id"]][0]
         
-    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True}) as y:
+    # ЖЕСТКО ТРЕБУЕМ MP3 ИЛИ HTTP ПОТОК (без HLS m3u8)
+    opts = {
+        "quiet": True, 
+        "no_warnings": True, 
+        "skip_download": True,
+        "format": "http_mp3/http_aac/bestaudio[protocol^=http]/bestaudio"
+    }
+
+    with yt_dlp.YoutubeDL(opts) as y:
         info = y.extract_info(t["url"], download=False)
         if not info: return None
         
         direct = info.get("url")
-        if not direct:
-            fmts = [f for f in (info.get("formats") or []) if f.get("url") and f.get("acodec") not in (None, "none")]
-            if fmts:
-                fmts.sort(key=lambda f: f.get("abr") or 0, reverse=True)
-                direct = fmts[0]["url"]
-                
+        
+        # Если по какой-то причине пришел m3u8 (HLS), ищем обычный mp3
+        if not direct or "m3u8" in direct:
+            fmts = info.get("formats") or []
+            # Ищем только http/https без m3u8
+            prog_fmts = [f for f in fmts if f.get("protocol") in ("http", "https") and "m3u8" not in (f.get("url") or "")]
+            if prog_fmts:
+                # Сортируем, чтобы mp3 был в приоритете
+                prog_fmts.sort(key=lambda f: 1 if f.get("ext") in ("mp3", "m4a") else 0, reverse=True)
+                direct = prog_fmts[0]["url"]
+            elif fmts:
+                direct = fmts[0].get("url")
+
         if direct:
             STREAM_CACHE[t["id"]] = (direct, time.time() + 3600)
         return direct
@@ -615,8 +630,11 @@ def api_stream(tid):
             for ch in up.iter_content(65536):
                 if ch: yield ch
                 
-        hdr = {"Content-Type": up.headers.get("Content-Type", "audio/mpeg"),
-               "Accept-Ranges": "bytes"}
+        # Принудительно ставим audio/mpeg для Safari
+        ctype = "audio/mpeg" 
+        if ".m4a" in direct: ctype = "audio/mp4"
+        
+        hdr = {"Content-Type": ctype, "Accept-Ranges": "bytes"}
         for k in ("Content-Length", "Content-Range"):
             if k in up.headers: hdr[k] = up.headers[k]
             
