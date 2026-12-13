@@ -156,7 +156,6 @@ body{
       Мои лайки
     </div>
     
-    <!-- ПЕРЕИМЕНОВАНО В МОЮ ВОЛНУ -->
     <div class="nav-item" data-view="wave" onclick="loadWave(); closeMobileSidebar()" style="color:var(--acc)">
       <svg viewBox="0 0 24 24"><path d="M2 12h20v2H2zM2 8h20v2H2zM2 16h20v2H2z"/></svg>
       Моя волна
@@ -318,19 +317,21 @@ function playFrom(idx){
   $('#loading').style.display = 'block';
   audio.src = '/api/stream/' + t.id;
   audio.load();
+  
   audio.play().then(() => {
     $('#loading').style.display = 'none';
   }).catch(e => {
     console.error("Play failed:", e);
     $('#loading').style.display = 'none';
-    nextTrack(); 
+    // УБРАН АВТО-СКИП. Теперь просто показываем ошибку.
+    alert("Этот трек не грузится. Он может быть заблокирован или удален.");
   });
 }
 
 function nextTrack(){ if(state.qi + 1 < state.tracks.length) playFrom(state.qi + 1); }
 function prevTrack(){ if(state.qi - 1 >= 0) playFrom(state.qi - 1); }
 function togglePlay(){ 
-  if(audio.paused) audio.play(); 
+  if(audio.paused) audio.play().catch(e=>alert("Трек недоступен")); 
   else audio.pause(); 
 }
 
@@ -564,7 +565,7 @@ def resolve_stream(t):
         "quiet": True, 
         "no_warnings": True, 
         "skip_download": True,
-        "format": "http_mp3/http_aac/bestaudio[protocol^=http]/bestaudio"
+        "format": "bestaudio/best" 
     }
 
     with yt_dlp.YoutubeDL(opts) as y:
@@ -572,18 +573,19 @@ def resolve_stream(t):
             info = y.extract_info(t["url"], download=False)
             if not info: return None
             
-            formats = info.get("formats", [])
-            for f in formats:
-                if f.get("protocol") in ("http", "https") and f.get("url"):
-                    if f.get("ext") in ("mp3", "m4a", "aac", "opus"):
-                        STREAM_CACHE[t["id"]] = (f["url"], time.time() + 3600)
-                        return f["url"]
-            
+            # Если есть прямой url, берем его
             direct = info.get("url")
             if direct and "m3u8" not in direct:
                 STREAM_CACHE[t["id"]] = (direct, time.time() + 3600)
                 return direct
                 
+            # Если нет, ищем среди форматов
+            for f in info.get("formats", []):
+                u = f.get("url")
+                if u and "m3u8" not in u and f.get("protocol") in ("http", "https"):
+                    STREAM_CACHE[t["id"]] = (u, time.time() + 3600)
+                    return u
+                    
         except Exception as e:
             print(f"Resolve error: {e}")
             
@@ -695,7 +697,10 @@ def api_stream(tid):
         if not direct: abort(502, "Cannot extract stream")
         
         rng = request.headers.get("Range")
-        h = {"User-Agent": "Mozilla/5.0"}
+        h = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Referer": "https://soundcloud.com/"
+        }
         if rng: h["Range"] = rng
         
         up = requests.get(direct, headers=h, stream=True, timeout=20)
