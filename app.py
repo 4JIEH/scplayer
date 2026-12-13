@@ -1,10 +1,10 @@
 import os, re, json, time, uuid, threading, sqlite3, hashlib, io
 from flask import Flask, request, jsonify, send_file, Response, abort
-import requests, yt_dlp
+import requests
 
 app = Flask(__name__)
-DB = os.environ.get("SCPLAYER_DB", "library.db")
-CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache")
+DB = os.environ.get("SCPLAYER_DB", "/app/library.db")
+CACHE = "/app/cache"
 os.makedirs(CACHE, exist_ok=True)
 _local = threading.local()
 
@@ -20,8 +20,6 @@ def db():
             genre TEXT, duration REAL, url TEXT, local_path TEXT,
             artwork_url TEXT, added_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
-        CREATE INDEX IF NOT EXISTS i_artist ON tracks(artist);
-        CREATE INDEX IF NOT EXISTS i_genre ON tracks(genre);
         """)
     return _local.c
 
@@ -73,114 +71,59 @@ def spawn(job, fn, *a, **kw):
 
 def sc_import(url, cookies_text, job):
     m = re.search(r'soundcloud\.com/([^/]+)', url)
-    if not m:
-        raise RuntimeError("Неверная ссылка. Нужно: https://soundcloud.com/твой_ник/likes")
+    if not m: raise RuntimeError("Неверная ссылка")
     user = m.group(1)
     
-    job.log(f"Ищу профиль: {user}")
-    
-    # 1. Форматируем куки для yt-dlp
-    opts = {"quiet": True, "no_warnings": True, "skip_download": True,
-            "ignoreerrors": True, "extract_flat": "in_playlist"}
-            
+    headers = {"User-Agent": "Mozilla/5.0"}
     if cookies_text:
-        cookie_path = "/tmp/sc_cookies.txt"
-        with open(cookie_path, "w") as f:
-            f.write("# Netscape HTTP Cookie File\n")
-            for line in cookies_text.splitlines():
-                if not line.strip() or line.startswith("#"): continue
+        clean = ""
+        for line in cookies_text.splitlines():
+            if line.strip() and not line.startswith("#"):
                 parts = line.split("\t")
-                if len(parts) >= 7:
-                    domain, flag, path, secure, expiry, name, value = parts[:7]
-                    # yt-dlp жестко требует табы
-                    f.write(f"{domain}\t{flag}\t{path}\t{secure}\t{expiry}\t{name}\t{value}\n")
-        opts["cookiefile"] = cookie_path
+                if len(parts) >= 7: clean += f"{parts[5]}={parts[6]}; "
+        headers["Cookie"] = clean
 
-    job.log("Куки записаны. Извлекаю данные...")
+    job.log("Получаю ключ SoundCloud...")
+    html = requests.get("https://soundcloud.com/", headers=headers, timeout=10).text
+    scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
+    client_id = None
+    for script in reversed(scripts):
+        js = requests.get(script, timeout=10).text
+        cm = re.search(r'client_id:"([a-zA-Z0-9]{32})"', js)
+        if cm: client_id = cm.group(1); break
+        
+    if not client_id: raise RuntimeError("Ошибка ключа")
+
+    job.log("Загружаю список треков через API...")
+    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200"
+    r = requests.get(api_url, headers=headers, timeout=15)
+    if r.status_code != 200: raise RuntimeError(f"Ошибка API ({r.status_code})")
     
-    # 2. yt-dlp качает список лайков
-    try:
-        with yt_dlp.YoutubeDL(opts) as y:
-            info = y.extract_info(url, download=False)
-    except Exception as e:
-        raise RuntimeError(f"Ошибка извлечения: {e}")
-        
-    if not info:
-        raise RuntimeError("Не удалось извлечь данные.")
-        
-    entries = [e for e in (info.get("entries") or [info]) if e]
+    entries = r.json().get("collection", [])
     job.total = len(entries)
+    job.log(f"Найдено {job.total} треков. Сохраняю в базу...")
 
-    job.log(f"Найдено {job.total} треков. Сохраняю...")
+    for i, item in enumerate(entries):
+        track = item.get("track") or item
+        if not track or track.get("kind") != "track": continue
 
-    # 3. Проходимся по трекам
-    for i, e in enumerate(entries):
-        success = False
-        retries = 0
-        while not success and retries < 5:
-            try:
-                full = e
-                if e.get("_type") == "url" or not e.get("uploader"):
-                    o2 = {k: v for k, v in opts.items() if k != "extract_flat"}
-                    with yt_dlp.YoutubeDL(o2) as y:
-                        full = y.extract_info(e.get("url") or e.get("webpage_url"), download=False) or e
-                
-                upsert({
-                    "source": "soundcloud",
-                    "source_id": full.get("id") or e.get("id") or e.get("url"),
-                    "title": full.get("title") or e.get("title") or "Untitled",
-                    "artist": full.get("uploader") or full.get("artist") or e.get("uploader"),
-                    "genre": full.get("genre") or e.get("genre"),
-                    "duration": full.get("duration") or e.get("duration"),
-                    "url": full.get("webpage_url") or e.get("url"),
-                    "artwork_url": full.get("thumbnail") or e.get("thumbnail"),
-                })
-                success = True
-                time.sleep(1.5)
-            except Exception as ex:
-                if "429" in str(ex) or "Too Many Requests" in str(ex):
-                    job.log(f"Бан от SoundCloud (429). Жду 20 секунд...")
-                    time.sleep(20)
-                    retries += 1
-                else:
-                    job.log(f"skip {i}: {ex}")
-                    success = True
-                    time.sleep(1.5)
-                    
+        upsert({
+            "source": "soundcloud",
+            "source_id": track.get("id"),
+            "title": track.get("title", "Untitled"),
+            "artist": track.get("user", {}).get("username"),
+            "genre": track.get("genre"),
+            "duration": track.get("duration", 0) / 1000.0,
+            "url": track.get("permalink_url"),
+        })
         job.done = i + 1
-    job.log("готово")
-
-STREAM_CACHE = {}
-def resolve(t):
-    if t.get("local_path") and os.path.exists(t["local_path"]):
-        return ("file", t["local_path"])
-    hit = STREAM_CACHE.get(t["id"])
-    if hit and hit[1] > time.time():
-        return ("url", hit[0])
-    if not t.get("url"): return (None, None)
-    
-    try:
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True}) as y:
-            info = y.extract_info(t["url"], download=False)
-        if info:
-            direct = info.get("url")
-            if not direct:
-                fmts = [f for f in (info.get("formats") or []) if f.get("url") and f.get("acodec") not in (None, "none")]
-                if fmts:
-                    fmts.sort(key=lambda f: f.get("abr") or 0, reverse=True)
-                    direct = fmts[0]["url"]
-            if direct:
-                STREAM_CACHE[t["id"]] = (direct, time.time() + 3600)
-                return ("url", direct)
-    except Exception as e:
-        print(f"DRM/Skip error for {t['id']}: {e}")
-        return (None, None)
-    return (None, None)
+        time.sleep(0.05)
+        
+    job.log("База обновлена! Треки готовы к прослушиванию.")
 
 def tg_import(token, chat_id, job):
     base = f"https://api.telegram.org/bot{token}"
     offset = 0
-    added = 0
     while True:
         r = requests.get(f"{base}/getUpdates", params={"offset": offset, "timeout": 5}, timeout=15).json()
         if not r.get("ok"): raise RuntimeError(r)
@@ -212,26 +155,19 @@ def tg_import(token, chat_id, job):
                 "duration": audio.get("duration"),
                 "local_path": dest,
             })
-            added += 1
             job.done += 1
-    job.log(f"добавлено {added}")
+    job.log("Telegram импортирован")
 
 @app.route("/api/tracks")
 def api_tracks():
     c = db()
     q = request.args.get("q", "")
-    artist = request.args.get("artist", "")
-    genre = request.args.get("genre", "")
     sort = request.args.get("sort", "title")
     asc = request.args.get("asc") == "1"
-    allowed = {"title", "artist", "genre", "duration", "added_at"}
-    sort = sort if sort in allowed else "title"
     wh, p = [], []
     if q:
-        wh.append("(title LIKE ? OR artist LIKE ? OR genre LIKE ?)")
-        p += [f"%{q}%"] * 3
-    if artist: wh.append("artist=?"); p.append(artist)
-    if genre: wh.append("genre=?"); p.append(genre)
+        wh.append("(title LIKE ? OR artist LIKE ?)")
+        p += [f"%{q}%"] * 2
     sql = "SELECT * FROM tracks"
     if wh: sql += " WHERE " + " AND ".join(wh)
     sql += f" ORDER BY {sort} {'ASC' if asc else 'DESC'}, id DESC"
@@ -242,7 +178,6 @@ def api_facets():
     c = db()
     return jsonify({
         "artists": [dict(r) for r in c.execute("SELECT artist,COUNT(*) n FROM tracks WHERE artist<>'' AND artist IS NOT NULL GROUP BY artist ORDER BY n DESC")],
-        "genres":  [dict(r) for r in c.execute("SELECT genre,COUNT(*) n FROM tracks WHERE genre<>'' AND genre IS NOT NULL GROUP BY genre ORDER BY n DESC")],
         "stats": {"tracks": c.execute("SELECT COUNT(*) n FROM tracks").fetchone()["n"]},
     })
 
@@ -274,44 +209,24 @@ def api_stream(tid):
     r = c.execute("SELECT * FROM tracks WHERE id=?", (tid,)).fetchone()
     if not r: abort(404)
     t = dict(r)
-    kind, val = resolve(t)
-    if kind == "file":
-        return send_file(val, conditional=True)
-    if kind == "url":
-        h = {"User-Agent": "Mozilla/5.0"}
-        rng = request.headers.get("Range")
-        if rng: h["Range"] = rng
-        try:
-            up = requests.get(val, headers=h, stream=True, timeout=30)
-            def gen():
-                for ch in up.iter_content(65536):
-                    if ch: yield ch
-            hdr = {"Content-Type": up.headers.get("Content-Type", "audio/mpeg"),
-                   "Accept-Ranges": "bytes"}
-            for k in ("Content-Length", "Content-Range"):
-                if k in up.headers: hdr[k] = up.headers[k]
-            return Response(gen(), status=up.status_code, headers=hdr)
-        except:
-            abort(502)
-    abort(502)
+    if t.get("local_path") and os.path.exists(t["local_path"]):
+        return send_file(t["local_path"], conditional=True)
+    abort(404)
+
+@app.route("/")
+def index():
+    return INDEX_HTML
 
 MANIFEST = {
-    "name": "SCPlayer", "short_name": "SCPlayer",
-    "start_url": "/", "display": "standalone",
-    "background_color": "#0e0e11", "theme_color": "#ff5500",
-    "icons": [
-        {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
-        {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
-    ],
+    "name": "SCPlayer", "short_name": "SCPlayer", "start_url": "/",
+    "display": "standalone", "background_color": "#0e0e11", "theme_color": "#ff5500",
+    "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}],
 }
-
 @app.route("/manifest.json")
-def manifest():
-    return jsonify(MANIFEST)
+def manifest(): return jsonify(MANIFEST)
 
 @app.route("/sw.js")
-def sw():
-    return Response("self.addEventListener('fetch',()=>{});", mimetype="application/javascript")
+def sw(): return Response("self.addEventListener('fetch',()=>{});", mimetype="application/javascript")
 
 @app.route("/icon-192.png")
 def icon192():
@@ -321,254 +236,145 @@ def icon192():
     buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
     return send_file(buf, mimetype="image/png")
 
-@app.route("/icon-512.png")
-def icon512():
-    from PIL import Image, ImageDraw
-    img = Image.new("RGB", (512, 512), (255, 85, 0))
-    ImageDraw.Draw(img).text((180, 220), "SC", fill="white")
-    buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
-    return send_file(buf, mimetype="image/png")
-
 INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#ff5500">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="manifest" href="/manifest.json">
-<link rel="apple-touch-icon" href="/icon-192.png">
 <title>SCPlayer</title>
+<link rel="manifest" href="/manifest.json">
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 :root{--bg:#0e0e11;--panel:#17171c;--line:#26262e;--fg:#e8e8ee;--dim:#8b8b98;--acc:#ff5500}
-body{background:var(--bg);color:var(--fg);font:15px/1.4 -apple-system,"Segoe UI",Roboto,sans-serif;
-  height:100dvh;overflow:hidden;display:flex;flex-direction:column;padding-bottom:env(safe-area-inset-bottom)}
-#top{padding:10px 12px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;gap:8px}
-#search{flex:1;padding:10px 12px;background:#0b0b0e;color:var(--fg);border:1px solid var(--line);
-  border-radius:10px;font-size:16px}
-#filters{display:flex;gap:6px;overflow-x:auto;padding:8px 12px;border-bottom:1px solid var(--line);
-  background:var(--panel);scrollbar-width:none}
-#filters::-webkit-scrollbar{display:none}
-.chip{white-space:nowrap;padding:6px 12px;background:#202028;border:1px solid var(--line);
-  border-radius:999px;font-size:13px;color:var(--fg);cursor:pointer}
-.chip.on{background:var(--acc);border-color:var(--acc)}
-#list{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
-.row{display:grid;grid-template-columns:36px 1fr 56px;gap:10px;padding:10px 14px;
-  border-bottom:1px solid #1c1c22;cursor:pointer;align-items:center}
+body{background:var(--bg);color:var(--fg);font:15px/1.4 sans-serif;height:100dvh;display:flex;flex-direction:column}
+#top{padding:10px;background:var(--panel);border-bottom:1px solid var(--line)}
+#search{width:100%;padding:10px;background:#0b0b0e;color:var(--fg);border:1px solid var(--line);border-radius:10px;font-size:16px}
+#list{flex:1;overflow-y:auto}
+.row{display:grid;grid-template-columns:36px 1fr;gap:10px;padding:10px 14px;border-bottom:1px solid #1c1c22;align-items:center}
 .row:active{background:#1a1a20}
-.row.playing{background:#241408}
+.row.playing{background:#241408; border-left: 3px solid var(--acc)}
 .row .i{color:var(--dim);text-align:right;font-size:13px}
 .row .t{overflow:hidden}
 .row .t .tt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px}
 .row .t .aa{color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.row .d{color:var(--dim);font-size:12px;text-align:right}
-#player{background:var(--panel);border-top:1px solid var(--line);padding:8px 12px}
-#np{display:flex;justify-content:space-between;margin-bottom:6px;gap:8px}
-#np-title{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
-#np-artist{color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%}
-#ctrls{display:flex;align-items:center;gap:6px}
-.ctl{background:none;border:none;color:var(--fg);font-size:22px;cursor:pointer;padding:6px 10px;border-radius:8px}
-.ctl:active{background:#242430}
-#play{color:var(--acc);font-size:26px}
-#seek{flex:1;accent-color:var(--acc);height:20px}
-#time{color:var(--dim);font-size:12px;min-width:38px;text-align:right}
-#bottom{display:flex;gap:6px;padding:8px 12px;border-top:1px solid var(--line);background:#111116}
-#bottom button{flex:1;padding:10px;background:#202028;color:var(--fg);border:1px solid var(--line);
-  border-radius:10px;font-size:13px;cursor:pointer}
-#bottom button:active{background:#2a2a32}
-#modal{position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;
-  padding:16px;z-index:100}
-#modal.on{display:flex}
-.box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;width:100%;
-  max-width:460px;max-height:88vh;overflow-y:auto}
-.box h3{margin-bottom:12px;font-size:16px}
-.box label{display:block;font-size:12px;color:var(--dim);margin:10px 0 4px}
-.box input,.box select,.box textarea{width:100%;padding:10px;background:#0b0b0e;color:var(--fg);
-  border:1px solid var(--line);border-radius:10px;font-size:15px;font-family:inherit}
-.box textarea{min-height:80px;resize:vertical}
-.box .hint{font-size:11px;color:var(--dim);margin-top:6px;line-height:1.4}
-.box .row2{display:flex;gap:8px;margin-top:14px}
-.box .row2 button{flex:1;padding:11px;border-radius:10px;border:1px solid var(--line);background:#202028;
-  color:var(--fg);font-size:14px;cursor:pointer}
-.box .row2 button.pri{background:var(--acc);border-color:var(--acc);color:white}
-.log{background:#0b0b0e;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:11px;
-  max-height:140px;overflow:auto;margin-top:10px;white-space:pre-wrap;display:none}
-.empty{padding:60px 20px;text-align:center;color:var(--dim)}
+#player{background:var(--panel);border-top:1px solid var(--line);padding:8px 12px;padding-bottom:calc(8px + env(safe-area-inset-bottom))}
+#np{display:flex;justify-content:space-between;margin-bottom:6px}
+#np-title{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bottom{display:flex;gap:6px;padding:8px 12px;border-top:1px solid var(--line)}
+#bottom button{flex:1;padding:10px;background:#202028;color:var(--fg);border:1px solid var(--line);border-radius:10px;font-size:13px}
 </style>
 </head>
 <body>
-<div id="top">
-  <input id="search" placeholder="поиск" autocomplete="off">
-</div>
-<div id="filters"></div>
+<div id="top"><input id="search" placeholder="поиск" autocomplete="off"></div>
 <div id="list"></div>
 <div id="player">
-  <div id="np"><div id="np-title">—</div><div id="np-artist"></div></div>
-  <div id="ctrls">
-    <button class="ctl" id="prev">⏮</button>
-    <button class="ctl" id="play">▶</button>
-    <button class="ctl" id="next">⏭</button>
-    <input id="seek" type="range" min="0" max="1000" value="0">
-    <span id="time">0:00</span>
-  </div>
+  <div id="np"><div id="np-title">—</div></div>
+  <iframe id="sc-widget" width="100%" height="166" frameborder="0" allow="autoplay" style="border-radius:10px; margin-top:5px;"></iframe>
 </div>
 <div id="bottom">
   <button id="btn-sc">+ SoundCloud</button>
   <button id="btn-tg">+ Telegram</button>
 </div>
-<audio id="audio" preload="metadata"></audio>
-
-<div id="modal">
-  <div class="box" id="box"></div>
+<div id="modal" style="position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:16px;z-index:100">
+  <div id="box" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;width:100%;max-width:460px">
+  </div>
 </div>
 
 <script>
-const $=s=>document.querySelector(s), audio=$('#audio');
-const state={tracks:[],queue:[],qi:-1,shuffle:true,f:{q:'',artist:'',genre:''},sort:'title',asc:true};
-const fmt=s=>{s=Math.round(s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+const $=s=>document.querySelector(s);
+const state={tracks:[],qi:-1};
 const esc=s=>String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-
 async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(await r.text());return r.json()}
 
-async function loadFacets(){
-  const f=await api('/api/facets');
-  const html=[];
-  html.push(`<div class="chip ${!state.f.artist&&!state.f.genre?'on':''}" data-k="clear">все</div>`);
-  f.genres.slice(0,8).forEach(g=>html.push(`<div class="chip ${state.f.genre===g.genre?'on':''}" data-k="genre" data-v="${esc(g.genre)}">${esc(g.genre)} <span style="opacity:.5">${g.n}</span></div>`));
-  f.artists.slice(0,8).forEach(a=>html.push(`<div class="chip ${state.f.artist===a.artist?'on':''}" data-k="artist" data-v="${esc(a.artist)}">${esc(a.artist)} <span style="opacity:.5">${a.n}</span></div>`));
-  $('#filters').innerHTML=html.join('');
-  $('#filters').querySelectorAll('.chip').forEach(el=>el.onclick=()=>{
-    const k=el.dataset.k;
-    if(k==='clear'){state.f.artist='';state.f.genre=''}
-    else if(k==='artist'){state.f.artist=state.f.artist===el.dataset.v?'':el.dataset.v}
-    else{state.f.genre=state.f.genre===el.dataset.v?'':el.dataset.v}
-    loadFacets();loadTracks();
-  });
-}
-
 async function loadTracks(){
-  const p=new URLSearchParams();
-  if(state.f.q)p.set('q',state.f.q);
-  if(state.f.artist)p.set('artist',state.f.artist);
-  if(state.f.genre)p.set('genre',state.f.genre);
-  p.set('sort',state.sort);p.set('asc',state.asc?'1':'0');
-  state.tracks=await api('/api/tracks?'+p);
+  state.tracks=await api('/api/tracks?q='+encodeURIComponent($('#search').value));
   render();
 }
 
 function render(){
   const l=$('#list');
-  if(!state.tracks.length){l.innerHTML='<div class="empty">пусто. нажми + SoundCloud</div>';return}
+  if(!state.tracks.length){l.innerHTML='<div class="empty">пусто</div>';return}
   l.innerHTML=state.tracks.map((t,i)=>`
-    <div class="row ${state.queue[state.qi]?.id===t.id?'playing':''}" data-id="${t.id}">
+    <div class="row ${state.qi===i?'playing':''}" data-idx="${i}">
       <div class="i">${i+1}</div>
-      <div class="t"><div class="tt">${esc(t.title)}</div><div class="aa">${esc(t.artist||'—')}${t.genre?' · '+esc(t.genre):''}</div></div>
-      <div class="d">${fmt(t.duration)}</div>
+      <div class="t">
+        <div class="tt">${esc(t.title)}</div>
+        <div class="aa">${esc(t.artist||'—')}</div>
+      </div>
     </div>`).join('');
-  l.querySelectorAll('.row').forEach(el=>el.onclick=()=>playFrom(Number(el.dataset.id)));
+  l.querySelectorAll('.row').forEach(el=>el.onclick=()=>playFrom(Number(el.dataset.idx)));
 }
 
-function buildQueue(startId){
-  state.queue=state.tracks.slice();
-  if(state.shuffle)for(let i=state.queue.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[state.queue[i],state.queue[j]]=[state.queue[j],state.queue[i]]}
-  state.qi=state.queue.findIndex(t=>t.id===startId);
-  if(state.qi<0)state.qi=0;
-}
-
-function playFrom(id){buildQueue(id);playCurrent()}
-
-function playCurrent(){
-  const t=state.queue[state.qi];if(!t)return;
-  audio.src='/api/stream/'+t.id;
-  audio.play().catch(e=>console.error(e));
-  $('#np-title').textContent=t.title;
-  $('#np-artist').textContent=t.artist||'';
-  document.title=t.title+' — SCPlayer';
+function playFrom(idx){
+  state.qi = idx;
+  const t = state.tracks[idx];
   render();
+  $('#np-title').textContent = t.title + (t.artist ? ' — ' + t.artist : '');
+  
+  // Вставляем нативный виджет SoundCloud
+  if (t.source === 'soundcloud' && t.url) {
+    const widgetUrl = `https://w.soundcloud.com/player/?url=${encodeURIComponent(t.url)}&color=%23ff5500&auto_play=true&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false`;
+    $('#sc-widget').src = widgetUrl;
+  } else {
+    // Если трек из Telegram, отдаем через наш stream
+    $('#sc-widget').src = `/api/stream/${t.id}`; 
+  }
 }
 
-$('#play').onclick=()=>{
-  if(!state.queue.length){if(state.tracks.length)playFrom(state.tracks[0].id);return}
-  if(audio.paused)audio.play();else audio.pause();
-};
-$('#next').onclick=()=>{if(!state.queue.length)return;state.qi=(state.qi+1)%state.queue.length;playCurrent()};
-$('#prev').onclick=()=>{if(!state.queue.length)return;state.qi=(state.qi-1+state.queue.length)%state.queue.length;playCurrent()};
-audio.onended=()=>$('#next').click();
-audio.onplay=()=>$('#play').textContent='⏸';
-audio.onpause=()=>$('#play').textContent='▶';
-audio.ontimeupdate=()=>{if(audio.duration){$('#seek').value=audio.currentTime/audio.duration*1000;$('#time').textContent=fmt(audio.currentTime)}};
-$('#seek').oninput=e=>{if(audio.duration)audio.currentTime=e.target.value/1000*audio.duration};
+let st;$('#search').oninput=e=>{clearTimeout(st);st=setTimeout(loadTracks,300)};
 
-let st;$('#search').oninput=e=>{clearTimeout(st);st=setTimeout(()=>{state.f.q=e.target.value.trim();loadTracks()},250)};
-
-function openModal(html){$('#box').innerHTML=html;$('#modal').classList.add('on')}
-window.closeModal=()=>{$('#modal').classList.remove('on')}
+function openModal(html){$('#box').innerHTML=html;$('#modal').style.display='flex'}
+window.closeModal=()=>{$('#modal').style.display='none'}
 
 $('#btn-sc').onclick=()=>{
   openModal(`
     <h3>Импорт SoundCloud</h3>
-    <label>Ссылка на лайки</label>
-    <input id="sc-url" placeholder="https://soundcloud.com/твой_ник/likes">
-    <label>Cookies (из расширения)</label>
-    <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..."></textarea>
-    <div class="hint">Поставь расширение <b>Get cookies.txt LOCALLY</b>. Зайди на SoundCloud, нажми Export, открой файл блокнотом и скопируй ВЕСЬ текст.</div>
-    <div class="log" id="sc-log"></div>
-    <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startScImport()">Импорт</button></div>
+    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Ссылка на лайки</label>
+    <input id="sc-url" value="https://soundcloud.com/cekcyaji/likes" style="width:100%;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;">
+    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Cookies</label>
+    <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..." style="width:100%;height:100px;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;"></textarea>
+    <div style="margin-top:15px;display:flex;gap:10px">
+      <button onclick="closeModal()" style="flex:1;padding:10px;background:#202028;color:white;border:0;border-radius:8px">Отмена</button>
+      <button class="pri" onclick="startScImport()" style="flex:1;padding:10px;background:var(--acc);color:white;border:0;border-radius:8px">Импорт</button>
+    </div>
   `);
 };
-
 window.startScImport = async () => {
-  const url=$('#sc-url').value.trim();if(!url)return alert('Нужна ссылка');
-  const cookies=$('#sc-ck').value.trim();
+  const url=$('#sc-url').value; const cookies=$('#sc-ck').value;
   try {
     const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
-    poll(job,$('#sc-log'));
-  } catch(e) { alert('Ошибка: ' + e.message); }
+    closeModal();
+    setTimeout(loadTracks, 1500); // Просто обновим список через секунду
+  } catch(e) { alert(e.message); }
 };
 
 $('#btn-tg').onclick=()=>{
   openModal(`
     <h3>Импорт Telegram</h3>
-    <div class="hint" style="margin-bottom:10px">Создай бота: @BotFather в Telegram → /newbot → получишь токен. Потом напиши боту любое сообщение.</div>
-    <label>Токен бота</label>
-    <input id="tg-token" placeholder="123456:ABC-DEF...">
-    <label>ID чата</label>
-    <input id="tg-chat" placeholder="-100123456789 или твой user_id">
-    <div class="log" id="tg-log"></div>
-    <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startTgImport()">Импорт</button></div>
+    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Токен</label>
+    <input id="tg-token" style="width:100%;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;">
+    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">ID чата</label>
+    <input id="tg-chat" style="width:100%;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;">
+    <div style="margin-top:15px;display:flex;gap:10px">
+      <button onclick="closeModal()" style="flex:1;padding:10px;background:#202028;color:white;border:0;border-radius:8px">Отмена</button>
+      <button class="pri" onclick="startTgImport()" style="flex:1;padding:10px;background:var(--acc);color:white;border:0;border-radius:8px">Импорт</button>
+    </div>
   `);
 };
-
 window.startTgImport = async () => {
-  const token=$('#tg-token').value.trim(),chat=$('#tg-chat').value.trim();
-  if(!token||!chat)return alert('Нужен токен и ID');
+  const token=$('#tg-token').value, chat=$('#tg-chat').value;
   try {
     const {job}=await api('/api/import/tg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,chat_id:chat})});
-    poll(job,$('#tg-log'));
-  } catch(e) { alert('Ошибка: ' + e.message); }
+    closeModal();
+    alert('Импорт пошел, подожди минуту и обнови');
+  } catch(e) { alert(e.message); }
 };
 
-async function poll(jid,el){
-  el.style.display='block';
-  while(true){
-    const j=await api('/api/jobs/'+jid);
-    el.textContent=j.logs.join('\\n');el.scrollTop=el.scrollHeight;
-    if(j.status==='done'||j.status==='error'){await loadFacets();await loadTracks();setTimeout(closeModal,700);return}
-    await new Promise(r=>setTimeout(r,700));
-  }
-}
-
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
-loadFacets();loadTracks();
+loadTracks();
 </script>
 </body>
 </html>
 """
-
-@app.route("/")
-def index():
-    return INDEX_HTML
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
