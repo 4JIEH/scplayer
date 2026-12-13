@@ -79,80 +79,75 @@ def sc_import(url, cookies_text, job):
     
     job.log(f"Ищу профиль: {user}")
     
-    # 1. Получаем client_id
-    client_id = None
-    try:
-        html = requests.get("https://soundcloud.com/", timeout=10, headers={"User-Agent": "Mozilla/5.0"}).text
-        scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
-        for script in reversed(scripts):
-            js = requests.get(script, timeout=10).text
-            cm = re.search(r'client_id:"([a-zA-Z0-9]{32})"', js)
-            if cm:
-                client_id = cm.group(1)
-                break
-    except Exception:
-        pass
-
-    if not client_id:
-        raise RuntimeError("SoundCloud заблокировал получение ключа. Попробуй позже.")
-
-    job.log("Ключ получен. Ищу треки...")
-    
-    # 2. Формируем заголовки с куки (в формате Cookie: key=value;)
-    headers = {"User-Agent": "Mozilla/5.0"}
+    # 1. Форматируем куки для yt-dlp
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True,
+            "ignoreerrors": True, "extract_flat": "in_playlist"}
+            
     if cookies_text:
-        # Очищаем от мусора, оставляем только пары key=value
-        clean_cookie = ""
-        for line in cookies_text.splitlines():
-            if line.startswith("#") or not line.strip():
-                continue
-            parts = line.split("\t")
-            if len(parts) >= 7:
-                clean_cookie += f"{parts[5]}={parts[6]}; "
-            elif "=" in line: # Если вставили просто строку
-                clean_cookie += f"{line.strip()}; "
-        headers["Cookie"] = clean_cookie
-        job.log("Применил куки для доступа.")
+        cookie_path = "/tmp/sc_cookies.txt"
+        with open(cookie_path, "w") as f:
+            f.write("# Netscape HTTP Cookie File\n")
+            for line in cookies_text.splitlines():
+                if not line.strip() or line.startswith("#"): continue
+                parts = line.split("\t")
+                if len(parts) >= 7:
+                    domain, flag, path, secure, expiry, name, value = parts[:7]
+                    # yt-dlp жестко требует табы
+                    f.write(f"{domain}\t{flag}\t{path}\t{secure}\t{expiry}\t{name}\t{value}\n")
+        opts["cookiefile"] = cookie_path
 
-    # 3. Запрос к API
-    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200"
-    r = requests.get(api_url, timeout=15, headers=headers)
+    job.log("Куки записаны. Извлекаю данные...")
     
-    if r.status_code != 200:
-        raise RuntimeError(f"Ошибка API SoundCloud ({r.status_code}). Возможно, профиль скрыт.")
+    # 2. yt-dlp качает список лайков
+    try:
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(url, download=False)
+    except Exception as e:
+        raise RuntimeError(f"Ошибка извлечения: {e}")
         
-    data = r.json()
-    entries = data.get("collection", [])
-    
-    if not entries:
-        job.log("Лайков не найдено (или профиль пуст).")
-        return
-
+    if not info:
+        raise RuntimeError("Не удалось извлечь данные.")
+        
+    entries = [e for e in (info.get("entries") or [info]) if e]
     job.total = len(entries)
-    job.log(f"Найдено треков: {job.total}")
 
-    for i, item in enumerate(entries):
-        try:
-            track = item.get("track") or item
-            if not track or track.get("kind") != "track":
-                job.done = i + 1
-                continue
+    job.log(f"Найдено {job.total} треков. Сохраняю...")
 
-            upsert({
-                "source": "soundcloud",
-                "source_id": track.get("id"),
-                "title": track.get("title", "Untitled"),
-                "artist": track.get("user", {}).get("username"),
-                "genre": track.get("genre"),
-                "duration": track.get("duration", 0) / 1000.0,
-                "url": track.get("permalink_url"),
-                "artwork_url": track.get("artwork_url"),
-            })
-        except Exception as ex:
-            job.log(f"skip {i}: {ex}")
+    # 3. Проходимся по трекам
+    for i, e in enumerate(entries):
+        success = False
+        retries = 0
+        while not success and retries < 5:
+            try:
+                full = e
+                if e.get("_type") == "url" or not e.get("uploader"):
+                    o2 = {k: v for k, v in opts.items() if k != "extract_flat"}
+                    with yt_dlp.YoutubeDL(o2) as y:
+                        full = y.extract_info(e.get("url") or e.get("webpage_url"), download=False) or e
+                
+                upsert({
+                    "source": "soundcloud",
+                    "source_id": full.get("id") or e.get("id") or e.get("url"),
+                    "title": full.get("title") or e.get("title") or "Untitled",
+                    "artist": full.get("uploader") or full.get("artist") or e.get("uploader"),
+                    "genre": full.get("genre") or e.get("genre"),
+                    "duration": full.get("duration") or e.get("duration"),
+                    "url": full.get("webpage_url") or e.get("url"),
+                    "artwork_url": full.get("thumbnail") or e.get("thumbnail"),
+                })
+                success = True
+                time.sleep(1.5)
+            except Exception as ex:
+                if "429" in str(ex) or "Too Many Requests" in str(ex):
+                    job.log(f"Бан от SoundCloud (429). Жду 20 секунд...")
+                    time.sleep(20)
+                    retries += 1
+                else:
+                    job.log(f"skip {i}: {ex}")
+                    success = True
+                    time.sleep(1.5)
+                    
         job.done = i + 1
-        time.sleep(0.1)
-        
     job.log("готово")
 
 STREAM_CACHE = {}
@@ -515,9 +510,9 @@ $('#btn-sc').onclick=()=>{
     <h3>Импорт SoundCloud</h3>
     <label>Ссылка на лайки</label>
     <input id="sc-url" placeholder="https://soundcloud.com/твой_ник/likes">
-    <label>Cookies (если лайки скрыты)</label>
-    <textarea id="sc-ck" placeholder="Вставь строку целиком"></textarea>
-    <div class="hint">Скопируй текст из файла cookies.txt.</div>
+    <label>Cookies (из расширения)</label>
+    <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..."></textarea>
+    <div class="hint">Поставь расширение <b>Get cookies.txt LOCALLY</b>. Зайди на SoundCloud, нажми Export, открой файл блокнотом и скопируй ВЕСЬ текст.</div>
     <div class="log" id="sc-log"></div>
     <div class="row2"><button onclick="closeModal()">Отмена</button><button class="pri" onclick="startScImport()">Импорт</button></div>
   `);
