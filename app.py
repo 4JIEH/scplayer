@@ -69,42 +69,72 @@ def spawn(job, fn, *a, **kw):
     threading.Thread(target=run, daemon=True).start()
     return job
 
-def sc_import_json(json_text, job):
-    job.log("Парсим JSON файл...")
-    try:
-        data = json.loads(json_text)
-    except Exception as e:
-        raise RuntimeError(f"Ошибка чтения JSON: {e}")
+def sc_import(url, cookies_text, job):
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if cookies_text:
+        clean = ""
+        for line in cookies_text.splitlines():
+            if line.strip() and not line.startswith("#"):
+                parts = line.split("\t")
+                if len(parts) >= 7: clean += f"{parts[5]}={parts[6]}; "
+        headers["Cookie"] = clean
 
-    # SoundCloud отдает либо массив, либо объект с коллекцией
-    entries = data.get("collection") if isinstance(data, dict) else data
-    if not entries:
-        raise RuntimeError("В файле нет треков.")
+    job.log(f"Скачиваю HTML страницы: {url}")
+    r = requests.get(url, headers=headers, timeout=15)
+    
+    if r.status_code != 200:
+        raise RuntimeError(f"Ошибка загрузки страницы ({r.status_code})")
 
-    job.total = len(entries)
-    job.log(f"Найдено {job.total} треков. Сохраняю...")
+    job.log("Ищу треки в коде страницы...")
+    
+    # SoundCloud прячет данные в тегах <script> или в HTML
+    # Мы ищем ссылки на треки
+    matches = re.findall(r'href="(/[^/]+/[^/"]+)"', r.text)
+    
+    # Убираем дубликаты и мусор
+    track_urls = []
+    for m in matches:
+        if m not in track_urls and "/sets/" not in m and "/likes" not in m and "/tracks" not in m:
+            track_urls.append(m)
 
-    for i, item in enumerate(entries):
+    # Ищем данные в JSON внутри скрипта
+    json_data = re.search(r'window\.__sc_hydration = (\[\{.*?\}\]);', r.text)
+    if json_data:
         try:
-            track = item.get("track") or item
-            if not track or track.get("kind") != "track":
-                job.done = i + 1
-                continue
+            data = json.loads(json_data.group(1))
+            for item in data:
+                if item.get("hydratable") == "playlist":
+                    tracks = item.get("data", {}).get("tracks", [])
+                    for t in tracks:
+                        track_url = t.get("permalink_url")
+                        if track_url:
+                            upsert({
+                                "source": "soundcloud",
+                                "source_id": t.get("id"),
+                                "title": t.get("title", "Untitled"),
+                                "artist": t.get("user", {}).get("username"),
+                                "genre": t.get("genre"),
+                                "duration": t.get("duration", 0) / 1000.0,
+                                "url": track_url,
+                            })
+                            job.done += 1
+            job.log(f"Найдено через JSON: {job.done}")
+        except Exception as e:
+            job.log(f"Ошибка JSON: {e}")
 
+    if job.done == 0:
+        # Если JSON не сработал, пробуем вытащить через ссылки
+        job.log("JSON не найден, пробую через ссылки...")
+        job.total = len(track_urls)
+        for i, u in enumerate(track_urls):
             upsert({
                 "source": "soundcloud",
-                "source_id": track.get("id"),
-                "title": track.get("title", "Untitled"),
-                "artist": track.get("user", {}).get("username"),
-                "genre": track.get("genre"),
-                "duration": track.get("duration", 0) / 1000.0,
-                "url": track.get("permalink_url"),
-                "artwork_url": track.get("artwork_url"),
+                "source_id": u,
+                "title": u.split("/")[-1],
+                "url": "https://soundcloud.com" + u,
             })
-        except Exception as ex:
-            job.log(f"skip {i}: {ex}")
-        job.done = i + 1
-        
+            job.done = i + 1
+
     job.log("готово")
 
 @app.route("/api/tracks")
@@ -133,9 +163,9 @@ def api_facets():
 @app.route("/api/import/sc", methods=["POST"])
 def api_import_sc():
     b = request.json or {}
-    json_text = (b.get("json_text") or "").strip()
-    if not json_text: abort(400)
-    j = spawn(Job("sc"), sc_import_json, json_text)
+    url = (b.get("url") or "").strip()
+    if not url: abort(400)
+    j = spawn(Job("sc"), sc_import, url, b.get("cookies", ""))
     return jsonify({"job": j.id})
 
 @app.route("/api/jobs/<jid>")
@@ -213,7 +243,7 @@ body{background:var(--bg);color:var(--fg);font:15px/1.4 sans-serif;height:100dvh
   <iframe id="sc-widget" width="100%" height="166" frameborder="0" allow="autoplay" style="border-radius:10px; margin-top:5px;"></iframe>
 </div>
 <div id="bottom">
-  <button id="btn-sc">+ Импорт JSON</button>
+  <button id="btn-sc">+ SoundCloud</button>
 </div>
 <div id="modal" style="position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;padding:16px;z-index:100">
   <div id="box" style="background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;width:100%;max-width:460px">
@@ -266,14 +296,11 @@ window.closeModal=()=>{$('#modal').style.display='none'}
 
 $('#btn-sc').onclick=()=>{
   openModal(`
-    <h3>Импорт SoundCloud (JSON)</h3>
-    <div style="font-size:12px;color:var(--dim);margin:10px 0;">
-      1. Зайди на soundcloud.com на компе<br>
-      2. Открой свои лайки<br>
-      3. Нажми "Download file"<br>
-      4. Открой скачанный файл блокнотом, скопируй ВЕСЬ текст и вставь сюда.
-    </div>
-    <textarea id="sc-json" placeholder="Вставь сюда JSON..." style="width:100%;height:150px;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;font-size:12px;"></textarea>
+    <h3>Импорт SoundCloud</h3>
+    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Ссылка на лайки</label>
+    <input id="sc-url" value="https://soundcloud.com/cekcyaji/likes" style="width:100%;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;">
+    <label style="display:block;font-size:12px;margin:10px 0 4px;color:var(--dim)">Cookies</label>
+    <textarea id="sc-ck" placeholder="# Netscape HTTP Cookie File..." style="width:100%;height:100px;padding:10px;background:#0b0b0e;color:white;border:1px solid var(--line);border-radius:8px;"></textarea>
     <div style="margin-top:15px;display:flex;gap:10px">
       <button onclick="closeModal()" style="flex:1;padding:10px;background:#202028;color:white;border:0;border-radius:8px">Отмена</button>
       <button class="pri" onclick="startScImport()" style="flex:1;padding:10px;background:var(--acc);color:white;border:0;border-radius:8px">Импорт</button>
@@ -281,12 +308,11 @@ $('#btn-sc').onclick=()=>{
   `);
 };
 window.startScImport = async () => {
-  const json_text=$('#sc-json').value.trim();
-  if(!json_text) return alert('Вставь текст файла');
+  const url=$('#sc-url').value; const cookies=$('#sc-ck').value;
   try {
-    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({json_text})});
+    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
     closeModal();
-    setTimeout(loadTracks, 1000);
+    setTimeout(loadTracks, 3000);
   } catch(e) { alert(e.message); }
 };
 
