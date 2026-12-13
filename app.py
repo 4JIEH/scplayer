@@ -292,7 +292,7 @@ def sw():
 def icon192():
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (192, 192), (255, 85, 0))
-    ImageDraw.Draw(img).text((60, 80), "SC", fill="white")
+    ImageDraw.Draw(img).text("SC", fill="white")
     buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
     return send_file(buf, mimetype="image/png")
 
@@ -300,7 +300,7 @@ def icon192():
 def icon512():
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (512, 512), (255, 85, 0))
-    ImageDraw.Draw(img).text((180, 220), "SC", fill="white")
+    ImageDraw.Draw(img).text("SC", fill="white")
     buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
     return send_file(buf, mimetype="image/png")
 
@@ -311,8 +311,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#ff5500">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="SCPlayer">
 <link rel="manifest" href="/manifest.json">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <title>SCPlayer</title>
@@ -494,10 +492,12 @@ $('#btn-sc').onclick=()=>openModal(`
 `);
 setTimeout(()=>{
   $('#sc-go').onclick=async()=>{
-    const url=$('#sc-url').value.trim();if(!url)return;
+    const url=$('#sc-url').value.trim();if(!url)return alert('Нужна ссылка');
     const cookies=$('#sc-ck').value.trim();
-    const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
-    poll(job,$('#sc-log'));
+    try {
+      const {job}=await api('/api/import/sc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,cookies})});
+      poll(job,$('#sc-log'));
+    } catch(e) { alert('Ошибка: ' + e.message); }
   };
 },10);
 
@@ -515,9 +515,11 @@ $('#btn-tg').onclick=()=>openModal(`
 setTimeout(()=>{
   $('#tg-go').onclick=async()=>{
     const token=$('#tg-token').value.trim(),chat=$('#tg-chat').value.trim();
-    if(!token||!chat)return;
-    const {job}=await api('/api/import/tg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,chat_id:chat})});
-    poll(job,$('#tg-log'));
+    if(!token||!chat)return alert('Нужен токен и ID');
+    try {
+      const {job}=await api('/api/import/tg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,chat_id:chat})});
+      poll(job,$('#tg-log'));
+    } catch(e) { alert('Ошибка: ' + e.message); }
   };
 },10);
 
