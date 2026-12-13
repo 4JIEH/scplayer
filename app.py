@@ -72,61 +72,73 @@ def spawn(job, fn, *a, **kw):
     return job
 
 def sc_import(url, cookies_text, job):
-    opts = {"quiet": True, "no_warnings": True, "skip_download": True,
-            "ignoreerrors": True, "extract_flat": "in_playlist"}
-            
-    if cookies_text:
-        cookie_path = "/tmp/sc_cookies.txt"
-        with open(cookie_path, "w") as f:
-            f.write(cookies_text)
-        opts["cookiefile"] = cookie_path
+    # Достаем ник из ссылки
+    m = re.search(r'soundcloud\.com/([^/]+)', url)
+    if not m:
+        raise RuntimeError("Неверная ссылка. Нужно: https://soundcloud.com/твой_ник/likes")
+    user = m.group(1)
+    
+    job.log(f"Ищу профиль: {user}")
+    
+    # Получаем публичный client_id напрямую с SoundCloud
+    client_id = None
+    try:
+        html = requests.get("https://soundcloud.com/", timeout=10, headers={"User-Agent": "Mozilla/5.0"}).text
+        scripts = re.findall(r'src="(https://a-v2\.sndcdn\.com/assets/[^"]+\.js)"', html)
+        for script in reversed(scripts):
+            js = requests.get(script, timeout=10).text
+            cm = re.search(r'client_id:"([a-zA-Z0-9]{32})"', js)
+            if cm:
+                client_id = cm.group(1)
+                break
+    except Exception as e:
+        job.log(f"Не удалось получить ключ: {e}")
 
-    job.log(f"Запускаю извлечение: {url}")
-    with yt_dlp.YoutubeDL(opts) as y:
-        info = y.extract_info(url, download=False)
+    if not client_id:
+        raise RuntimeError("SoundCloud заблокировал получение ключа. Попробуй позже.")
+
+    job.log(f"Ключ получен. Скачиваю лайки через API...")
+    
+    api_url = f"https://api-v2.soundcloud.com/users/{user}/likes?client_id={client_id}&limit=200"
+    headers = {"User-Agent": "Mozilla/5.0"}
+    
+    r = requests.get(api_url, timeout=15, headers=headers)
+    
+    if r.status_code != 200:
+        raise RuntimeError(f"Ошибка API SoundCloud ({r.status_code}). Возможно, профиль скрыт.")
         
-    if not info:
-        raise RuntimeError("Не удалось извлечь. Проверь cookies.")
-        
-    entries = [e for e in (info.get("entries") or [info]) if e]
+    data = r.json()
+    entries = data.get("collection", [])
+    
+    if not entries:
+        job.log("Лайков не найдено (или профиль пуст).")
+        return
+
     job.total = len(entries)
+    job.log(f"Найдено треков: {job.total}")
 
-    job.log(f"Найдено {job.total} треков. Сохраняю...")
+    for i, item in enumerate(entries):
+        try:
+            track = item.get("track") or item
+            if not track or track.get("kind") != "track":
+                job.done = i + 1
+                continue
 
-    for i, e in enumerate(entries):
-        success = False
-        retries = 0
-        while not success and retries < 5:
-            try:
-                full = e
-                if e.get("_type") == "url" or not e.get("uploader"):
-                    o2 = {k: v for k, v in opts.items() if k != "extract_flat"}
-                    with yt_dlp.YoutubeDL(o2) as y:
-                        full = y.extract_info(e.get("url") or e.get("webpage_url"), download=False) or e
-                
-                upsert({
-                    "source": "soundcloud",
-                    "source_id": full.get("id") or e.get("id") or e.get("url"),
-                    "title": full.get("title") or e.get("title") or "Untitled",
-                    "artist": full.get("uploader") or full.get("artist") or e.get("uploader"),
-                    "genre": full.get("genre") or e.get("genre"),
-                    "duration": full.get("duration") or e.get("duration"),
-                    "url": full.get("webpage_url") or e.get("url"),
-                    "artwork_url": full.get("thumbnail") or e.get("thumbnail"),
-                })
-                success = True
-                time.sleep(1.5)
-            except Exception as ex:
-                if "429" in str(ex) or "Too Many Requests" in str(ex):
-                    job.log(f"Бан от SoundCloud (429). Жду 20 секунд...")
-                    time.sleep(20)
-                    retries += 1
-                else:
-                    job.log(f"skip {i}: {ex}")
-                    success = True
-                    time.sleep(1.5)
-                    
+            upsert({
+                "source": "soundcloud",
+                "source_id": track.get("id"),
+                "title": track.get("title", "Untitled"),
+                "artist": track.get("user", {}).get("username"),
+                "genre": track.get("genre"),
+                "duration": track.get("duration", 0) / 1000.0,
+                "url": track.get("permalink_url"),
+                "artwork_url": track.get("artwork_url"),
+            })
+        except Exception as ex:
+            job.log(f"skip {i}: {ex}")
         job.done = i + 1
+        time.sleep(0.1) # Быстро, так как это не тяжелый парсинг, а просто JSON
+        
     job.log("готово")
 
 STREAM_CACHE = {}
@@ -230,7 +242,7 @@ def api_import_sc():
     b = request.json or {}
     url = (b.get("url") or "").strip()
     if not url: abort(400)
-    j = spawn(Job("sc"), sc_import, url, b.get("cookies", ""))
+    j = spawn(Job("sc"), sc_import, url, "")
     return jsonify({"job": j.id})
 
 @app.route("/api/import/tg", methods=["POST"])
@@ -296,7 +308,7 @@ def sw():
 def icon192():
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (192, 192), (255, 85, 0))
-    ImageDraw.Draw(img).text((60, 80), "SC", fill="white") # ИСПРАВЛЕНО: добавлены координаты x,y
+    ImageDraw.Draw(img).text((60, 80), "SC", fill="white")
     buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
     return send_file(buf, mimetype="image/png")
 
@@ -304,7 +316,7 @@ def icon192():
 def icon512():
     from PIL import Image, ImageDraw
     img = Image.new("RGB", (512, 512), (255, 85, 0))
-    ImageDraw.Draw(img).text((180, 220), "SC", fill="white") # ИСПРАВЛЕНО
+    ImageDraw.Draw(img).text((180, 220), "SC", fill="white")
     buf = io.BytesIO(); img.save(buf, "PNG"); buf.seek(0)
     return send_file(buf, mimetype="image/png")
 
